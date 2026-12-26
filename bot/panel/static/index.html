@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Radio Creep</title>
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body data-tab="queue">
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 5v14l10-7zM16 5h3v14h-3z"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.2 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1L12 17l-5.4 3 1.1-6.1L3.2 9.6l6.1-.8z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M10.700 5h2.600v5.700H19v2.600h-5.700V19h-2.600v-5.700H5v-2.600h5.700z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m9.500 18.300-6-6 1.900-1.900 4.100 4.100 9.100-9.100 1.900 1.900z"/></symbol>
+  <symbol id="i-cross" viewBox="0 0 24 24"><path d="m6.600 4.700 5.400 5.400 5.400-5.400 1.900 1.900-5.400 5.400 5.400 5.400-1.900 1.900-5.400-5.400-5.400 5.400-1.900-1.900 5.400-5.400-5.400-5.400z"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M16 3.500 21 8l-5 4.500V9.300h-1.500c-1.500 0-2.400.8-3.600 2.700-1.500 2.500-3 4.700-6.400 4.700H3v-2.600h1.500c1.900 0 2.800-1.200 4.200-3.500 1.300-2 2.800-3.900 5.800-3.900H16zM3 7.300h1.500c1.700 0 2.900.6 3.900 1.500L7 10.900c-.7-.6-1.400-1-2.500-1H3zM16 12.500l5 4.500-5 4.500v-3.200h-1.500c-1.900 0-3.200-.7-4.200-1.800l1.500-2.100c.8.800 1.500 1.300 2.700 1.300H16z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M10.500 3.500a7 7 0 0 1 5.600 11.200l4.700 4.700-1.800 1.800-4.700-4.700a7 7 0 1 1-3.800-13zm0 2.600a4.400 4.400 0 1 0 0 8.800 4.400 4.400 0 0 0 0-8.800z"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9v6h4l5.500 4.500v-15L7 9zM15 8.200c1.500.8 2.400 2.200 2.400 3.800s-.9 3-2.400 3.800zM15 3.900c3.600 1 6 4.200 6 8.100s-2.400 7.100-6 8.100v-2.300c2.300-.9 3.800-3.100 3.800-5.800S17.300 7.100 15 6.200z"/></symbol>
+</svg>
+
+<header class="bar">
+  <p class="brand">Radio Creep</p>
+  <p id="lamp" class="lamp">Connexion</p>
+  <p id="demo" class="demo" hidden>Démo<span class="more">, fausse radio</span></p>
+  <p class="facts"><span id="listeners"></span><time id="clock"></time></p>
+  <button id="health" class="health" data-goto="control" aria-label="État de santé, ouvrir la régie"></button>
+</header>
+<p id="offline" class="offline" role="alert" hidden>Le bot ne répond plus. La radio joue peut-être encore ; je réessaie sans arrêt.</p>
+
+<main>
+  <section class="deck" aria-label="À l'antenne">
+    <div class="cover"><img id="cover" alt="" hidden><div id="nocover" class="nocover" aria-hidden="true"></div></div>
+    <div class="titles">
+      <h1 id="title">&nbsp;</h1>
+      <p id="artist"></p>
+      <p id="album"></p>
+      <p id="by"></p>
+    </div>
+    <div class="dial" id="dial" role="progressbar" aria-label="Progression du morceau" aria-valuemin="0">
+      <div class="scale" id="scale" aria-hidden="true"></div>
+      <div class="ticks" aria-hidden="true"><div class="lit" id="lit"></div></div>
+      <div class="needle" id="needle" aria-hidden="true"></div>
+      <p class="times"><span id="pos">0:00</span><span id="dur">0:00</span></p>
+    </div>
+    <div class="transport">
+      <button id="fav" class="btn round" data-act="favorite" title="Ajouter aux favoris (F)" aria-label="Ajouter aux favoris"><svg><use href="#i-star"/></svg></button>
+      <button id="toggle" class="btn round main" data-act="pause" title="Pause (Espace)" aria-label="Pause"><svg><use href="#i-pause"/></svg></button>
+      <button id="next" class="btn round" data-act="next" title="Morceau suivant (Maj + N)" aria-label="Morceau suivant"><svg><use href="#i-next"/></svg></button>
+    </div>
+    <div class="sound">
+      <div class="volume">
+        <label for="volume"><svg aria-hidden="true"><use href="#i-volume"/></svg><span>Volume de l'appli</span></label>
+        <input id="volume" aria-label="Volume de l'appli" type="range" min="0" max="100" value="50" data-key="volume:">
+        <output id="volnum" for="volume">?</output>
+        <button id="volread" class="btn small" data-act="volume" data-arg="{}">Lire</button>
+      </div>
+      <div class="vu" id="vu" title="Niveau envoyé sur Discord">
+        <svg viewBox="0 0 120 58" aria-hidden="true">
+          <path class="arc" d="M14 50A48 48 0 0 1 90 13.500"/><path class="arc hot" d="M92.500 15.200A48 48 0 0 1 106 50"/>
+          <line id="vuneedle" x1="60" y1="54" x2="60" y2="12"/>
+        </svg>
+        <p id="vutext"></p>
+      </div>
+    </div>
+    <p id="busy" class="busy" role="status"></p>
+  </section>
+
+  <nav class="tabs" aria-label="Rubriques">
+    <button data-goto="queue">File <b id="pending" hidden></b></button>
+    <button data-goto="search">Chercher</button>
+    <button data-goto="playlists">Playlists</button>
+    <button data-goto="favorites">Favoris</button>
+    <button data-goto="history">Historique</button>
+    <button data-goto="control">Régie</button>
+  </nav>
+
+  <section class="panel" data-panel="queue" aria-label="File des demandes">
+    <div class="head"><h2>Demandes</h2><div id="mode" class="segmented" role="group" aria-label="Mode des demandes"></div></div>
+    <p id="modehelp" class="hint"></p>
+    <div id="queue"></div>
+    <div class="head sub"><h2>Ensuite dans Apple Music</h2><button class="btn small" data-act="apple_queue">Lire la file</button></div>
+    <div id="applequeue"><p class="hint">Lue seulement à ta demande : le bot doit ouvrir le panneau File de l'appli.</p></div>
+  </section>
+
+  <section class="panel" data-panel="search" aria-label="Chercher">
+    <form id="searchform" class="searchbox" autocomplete="off">
+      <svg aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="q" type="search" maxlength="200" placeholder="Titre, artiste ou lien" aria-label="Chercher un morceau" spellcheck="false">
+      <button class="btn small solid" id="deep" data-key="search:" type="submit">Tout Apple Music</button>
+    </form>
+    <p id="searchinfo" class="hint" role="status"></p>
+    <div id="results"></div>
+  </section>
+
+  <section class="panel" data-panel="playlists" aria-label="Playlists">
+    <div class="head"><h2>Playlists</h2><input id="plfilter" class="filter" type="search" placeholder="Filtrer" aria-label="Filtrer les playlists"></div>
+    <p class="hint">Lancer une playlist remplace ce qui passe à l'antenne.</p>
+    <div id="playlists"></div>
+  </section>
+
+  <section class="panel" data-panel="favorites" aria-label="Favoris"><div class="head"><h2>Tes favoris</h2></div><div id="favorites"></div></section>
+  <section class="panel" data-panel="history" aria-label="Historique"><div class="head"><h2>Passés à l'antenne</h2></div><div id="history"></div></section>
+  <section class="panel" data-panel="control" aria-label="Régie"><div id="control"></div></section>
+</main>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>
