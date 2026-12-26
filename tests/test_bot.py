@@ -5,6 +5,8 @@ import asyncio
 import json
 import logging
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -196,6 +198,19 @@ class Sidebar(unittest.TestCase):
 
     def test_left_alone_when_already_open(self):
         self.assertEqual(self.run_with("Close Navigation"), (["Close Navigation", 0], "Close Navigation"))
+
+
+class ComThread(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows")
+    def test_event_loop_thread_is_left_alone(self):
+        """comtypes chargé dans la boucle asyncio figeait /now, les annonces et la pochette (2026-12-26)."""
+        code = (
+            "import asyncio, ctypes; from bot.applemusic_ui import AppleMusicUI; "
+            "{}import comtypes; print(ctypes.windll.ole32.CoInitializeEx(None, 0) >= 0)"
+        )
+        for before, free in (("asyncio.run(AppleMusicUI().prepare()); ", "True"), ("", "False")):
+            out = subprocess.run([sys.executable, "-c", code.format(before)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(out.stdout.strip(), free, out.stderr)
 
 
 class VoiceEncryption(unittest.IsolatedAsyncioTestCase):

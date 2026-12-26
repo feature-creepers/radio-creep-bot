@@ -84,6 +84,7 @@ class RadioBot(commands.Bot):
         from .cogs import announcer, dj, favorites, radio, watch
         from .views import RequestButton
 
+        await self.ui.prepare()  # avant tout le reste, voir sa note
         self.add_dynamic_items(RequestButton, favorites.FavButton)
         await self.add_cog(radio.Radio(self))
         await self.add_cog(dj.DJ(self))

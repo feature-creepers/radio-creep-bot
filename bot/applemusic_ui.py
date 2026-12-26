@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import importlib
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -222,6 +223,15 @@ class AppleMusicUI:
         self._core = core
         self._elem3 = IUIAutomationElement3
         self.auto = auto  # en dernier : sa présence veut dire « prêt »
+
+    async def prepare(self) -> None:
+        """À appeler au démarrage. comtypes règle COM pour le fil qui l'importe en premier : si c'est
+        la boucle asyncio (vécu : bot/session_volume.py), les lectures de pochette ne finissent
+        jamais, ce qui fige /now, les annonces et l'image du panneau. On l'importe donc ici d'abord."""
+        try:
+            await asyncio.get_running_loop().run_in_executor(self._executor, importlib.import_module, "comtypes")
+        except Exception:
+            log.exception("comtypes n'a pas pu être chargé")
 
     async def run(self, fn: Callable[..., Any], *args: Any) -> Any:
         """Exécute une opération d'interface dans le thread UIA."""
