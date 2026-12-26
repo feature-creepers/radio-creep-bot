@@ -314,7 +314,7 @@ class VoiceStreamer:
                 await vc.disconnect(force=True)
                 await asyncio.sleep(1.0)
                 vc = await ch.connect(self_deaf=True, reconnect=True, timeout=30)
-            if not self.e2ee_ok(vc):
+            if not self.e2ee_ok(vc) and not self._alone(ch):
                 # Sans chiffrement prêt, discord.py envoie le son en clair : les clients le jettent
                 # (le bot « parle » mais personne ne l'entend). On repart d'une connexion neuve.
                 now = asyncio.get_running_loop().time()
@@ -341,6 +341,13 @@ class VoiceStreamer:
         st = vc._connection  # discord.py 2.7 : état DAVE non exposé publiquement
         return getattr(st, "dave_protocol_version", 0) == 0 or bool(getattr(st, "can_encrypt", True))
 
+    @staticmethod
+    def _alone(ch: discord.VoiceChannel | discord.StageChannel) -> bool:
+        """Personne d'autre dans le salon. Discord ne négocie alors aucun chiffrement (il faut être
+        deux) : c'est normal, et se reconnecter n'y change rien (731 fois pour rien entre le
+        2026-11-06 et le 2026-12-26). Il se met en place quand quelqu'un arrive."""
+        return not any(uid != ch.guild.me.id for uid in ch.voice_states)
+
     def _after(self, error: Exception | None) -> None:
         if error:
             log.warning("diffusion interrompue : %s", error)
@@ -363,5 +370,10 @@ class VoiceStreamer:
                 f" · corrections de dérive {s.corrections}"
             )
         ping = f" · ping {vc.latency * 1000:.0f} ms" if vc.latency != float("inf") else ""
-        ping += " · chiffrement OK" if self.e2ee_ok(vc) else " · ⚠️ chiffrement pas prêt (personne n'entend, reconnexion auto)"
+        if self.e2ee_ok(vc):
+            ping += " · chiffrement OK"
+        elif self._alone(vc.channel):
+            ping += " · personne dans le salon"
+        else:
+            ping += " · ⚠️ chiffrement pas prêt (personne n'entend, reconnexion auto)"
         return f"en direct dans {where} · {self.device_label} · {self.bitrate} kbps{ping}{extra}"

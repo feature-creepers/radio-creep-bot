@@ -11,7 +11,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from bot import client
+import discord
+
+from bot import client, voice
 from bot.applemusic_ui import AppleMusicUI, UIError
 from bot.config import PANEL_PORT, panel_port
 from bot.journal import RecentProblems, redact
@@ -155,6 +157,65 @@ class UiThread(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await ui.run(lambda: 1), 1)
         self.assertEqual(await ui.run(lambda: 2), 2)
         self.assertEqual(len(tries), 2)
+
+
+class Sidebar(unittest.TestCase):
+    """Barre latérale réduite en icônes : le bot ne voyait plus aucune playlist (2026-12-26)."""
+
+    def run_with(self, name: str) -> tuple[list, str]:
+        ui, clicks = AppleMusicUI(), []
+        toggle = SimpleNamespace(Name=name)
+
+        def click():
+            clicks.append(1)
+            toggle.Name = "Close Navigation" if toggle.Name == "Open Navigation" else "Open Navigation"
+
+        toggle.GetInvokePattern = lambda: SimpleNamespace(Invoke=click)
+        ui._window = lambda: None
+        ui._find = lambda w, aid: toggle
+        ui._playlist_items = lambda w: [(None, toggle.Name)]
+        with mock.patch("bot.applemusic_ui.time.sleep"):
+            return ui.list_playlists() + [len(clicks)], toggle.Name
+
+    def test_opened_then_put_back(self):
+        self.assertEqual(self.run_with("Open Navigation"), (["Close Navigation", 2], "Open Navigation"))
+
+    def test_left_alone_when_already_open(self):
+        self.assertEqual(self.run_with("Close Navigation"), (["Close Navigation", 0], "Close Navigation"))
+
+
+class VoiceEncryption(unittest.IsolatedAsyncioTestCase):
+    """Seul dans le salon, pas de chiffrement et c'est normal ; avec quelqu'un, on se reconnecte comme avant."""
+
+    async def passes(self, people: set[int], seconds: float) -> int:
+        """Nombre de reconnexions quand le chiffrement n'est pas prêt pendant `seconds`."""
+        connects = []
+        ch = mock.Mock(spec=discord.VoiceChannel, id=10)
+        ch.guild = SimpleNamespace(me=SimpleNamespace(id=1))
+        ch.voice_states = {uid: None for uid in people}
+        ch.permissions_for.return_value = SimpleNamespace(connect=True, speak=True)
+        vc = mock.Mock(spec=discord.VoiceClient, channel=ch)
+        vc._connection = SimpleNamespace(dave_protocol_version=1, can_encrypt=False)
+
+        async def connect(**_kw):
+            connects.append(1)
+            return vc
+
+        ch.connect = connect
+        st = voice.VoiceStreamer(SimpleNamespace(get_channel=lambda _id: ch), "", 256)
+        st.channel_id, st.voice_client = 10, lambda: vc
+        clock = asyncio.get_running_loop().time
+        with mock.patch.object(voice.asyncio, "sleep", mock.AsyncMock()):
+            for t in range(0, int(seconds), 15):
+                with mock.patch.object(asyncio.get_running_loop(), "time", lambda t=t: clock() + t):
+                    await st._ensure()
+        return len(connects)
+
+    async def test_alone(self):
+        self.assertEqual(await self.passes({1}, 600), 0)
+
+    async def test_with_a_listener(self):
+        self.assertGreater(await self.passes({1, 2}, 60), 0)
 
 
 class Bot(DemoCase):
