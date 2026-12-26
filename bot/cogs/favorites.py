@@ -12,7 +12,6 @@ from discord.ext import commands
 
 from ..applemusic_ui import UIError
 from ..favorites import track_key
-from ..library import Track
 from ..textutil import clip, same_title
 
 if TYPE_CHECKING:
@@ -76,11 +75,7 @@ class FavRequestSelect(_FavSelect):
         if self.view is not None:
             self.view.stop()
         await interaction.response.edit_message(content=f"🙋 Choisi : **{clip(_label(f['t'], f['a']), 150)}**", embed=None, view=None)
-        # fichier de la radio si on l'a, sinon le catalogue Apple Music (recherche titre + artiste)
-        track = bot.library.find_local(f["t"], f["a"])
-        if track is None:
-            track = Track(id=f"ct:fav:{self.values[0]}", title=f["t"], artist=f["a"], album=f.get("al", ""), duration=0)
-            bot.catalog.tracks[track.id] = track
+        track = bot.track_named(f["t"], f["a"], f.get("al", ""))
         radio = bot.get_cog("Radio")
         await radio.do_request(interaction, track.id)  # type: ignore[union-attr]
 

@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
 
+log = logging.getLogger(__name__)
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 LOG_DIR = ROOT / "logs"
+
+PANEL_PORT = 8790  # panneau de contrôle : http://127.0.0.1:8790
 
 REQUEST_MODES = ("auto", "approve", "manual")
 
@@ -30,6 +35,16 @@ def _bool(name: str, default: bool) -> bool:
     if not raw:
         return default
     return raw in ("1", "true", "yes", "oui", "on")
+
+
+def panel_port() -> int:
+    """Port du panneau. Une valeur fausse ne doit pas empêcher la radio de démarrer."""
+    raw = os.getenv("PANEL_PORT", "").strip()
+    if raw.isdigit() and 1024 <= int(raw) <= 65535:
+        return int(raw)
+    if raw:
+        log.warning("PANEL_PORT invalide (attendu : 1024 à 65535), port %d utilisé", PANEL_PORT)
+    return PANEL_PORT
 
 
 @dataclass(frozen=True)
@@ -56,6 +71,8 @@ class Config:
     stream_device: str = "Voicemeeter Out B2"
     stream_bitrate: int = 256
     auto_station: bool = True
+    panel: bool = True
+    panel_port: int = PANEL_PORT
 
 
 def load_config() -> Config:
@@ -91,4 +108,6 @@ def load_config() -> Config:
         stream_device=os.getenv("STREAM_DEVICE", "").strip() or "Voicemeeter Out B2",
         stream_bitrate=max(32, min(512, _int("STREAM_BITRATE", 256))),
         auto_station=_bool("AUTO_STATION", True),
+        panel=_bool("PANEL", True),
+        panel_port=panel_port(),
     )

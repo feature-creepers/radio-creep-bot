@@ -6,6 +6,7 @@ import sys
 from logging.handlers import RotatingFileHandler
 
 from .config import LOG_DIR, load_config
+from .journal import RECENT
 
 
 def setup_logging() -> None:
@@ -26,8 +27,7 @@ def setup_logging() -> None:
         root.addHandler(sh)
     logging.getLogger("discord.gateway").setLevel(logging.WARNING)
     logging.getLogger("comtypes").setLevel(logging.WARNING)
-    # Le bot n'entre jamais en vocal : les avertissements PyNaCl/davey sont sans objet.
-    logging.getLogger("discord.client").addFilter(lambda r: "voice will NOT be supported" not in r.getMessage())
+    root.addHandler(RECENT)  # derniers avertissements, affichés par le panneau de contrôle
 
 
 _MUTEX = None  # gardé ouvert tant que le processus vit

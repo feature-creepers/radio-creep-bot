@@ -160,8 +160,9 @@ class Radio(commands.Cog):
             log.info("catalogue : %s", e)
             return [], str(e)
 
-    async def find_tracks(self, query: str, limit: int = 10) -> tuple[list[Track], list[Track], str]:
-        """(fichiers de la radio, résultats Apple Music en plus, problème éventuel)."""
+    async def find_tracks(self, query: str, limit: int = 10, cap: int = 25) -> tuple[list[Track], list[Track], str]:
+        """(fichiers de la radio, résultats Apple Music en plus, problème éventuel).
+        `cap` : total au plus (25 = la taille maximale d'un menu Discord)."""
         catalog = self.bot.catalog
         try:
             linked = await catalog.from_link(query)
@@ -170,8 +171,8 @@ class Radio(commands.Cog):
             return [], [], str(e)
         if linked is not None:
             tracks = [self.bot.library.find_local(t.title, t.artist) or t for t in linked]
-            local = [t for t in tracks if not t.from_catalog][:25]
-            return local, [t for t in tracks if t.from_catalog][: 25 - len(local)], ""
+            local = [t for t in tracks if not t.from_catalog][:cap]
+            return local, [t for t in tracks if t.from_catalog][: cap - len(local)], ""
 
         local = self.bot.library.search(query, limit=limit)
         if not catalog.enabled:
@@ -181,7 +182,7 @@ class Radio(commands.Cog):
         problem = app_problem
         if rows is None and api_problem:
             problem = f"{app_problem} ; {api_problem}"
-        more = self._not_local(found, local)[: 25 - len(local)]
+        more = self._not_local(found, local)[: cap - len(local)]
         log.info(
             "recherche « %s » : %d fichier(s), %d Apple Music (appli : %s, API : %d)",
             query, len(local), len(more), "indisponible" if rows is None else len(rows), len(api),

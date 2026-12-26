@@ -90,8 +90,7 @@ class DJ(commands.Cog):
     @app_commands.choices(mode=[app_commands.Choice(name=m, value=m) for m in REQUEST_MODES])
     @dj_only()
     async def mode(self, interaction: discord.Interaction, mode: app_commands.Choice[str]) -> None:
-        self.bot.request_mode = mode.value
-        self.bot.store.set("request_mode", mode.value)
+        self.bot.set_request_mode(mode.value)
         await interaction.response.send_message(f"⚙️ Mode des demandes : **{mode.value}**.", ephemeral=True)
 
     # ------------------------------------------------------------ /station
@@ -124,9 +123,8 @@ class DJ(commands.Cog):
                 f"📻 Station automatique : {'activée' if st.enabled else 'désactivée'}{last}", ephemeral=True
             )
             return
-        np = self.bot.now
-        seed = (np.title, np.artist) if np else tuple(self.bot.store.get("last_track") or ())
-        if not seed:
+        seed = self.bot.station_seed()
+        if seed is None:
             await interaction.response.send_message("🤷 Aucun morceau de référence.", ephemeral=True)
             return
         await interaction.response.defer(thinking=True)
@@ -146,11 +144,10 @@ class DJ(commands.Cog):
     async def volume(self, interaction: discord.Interaction, valeur: app_commands.Range[int, 0, 100] | None = None) -> None:
         await interaction.response.defer(ephemeral=valeur is None, thinking=True)
         try:
-            got = await self.bot.ui_call(self.bot.ui.volume, None if valeur is None else valeur / 100, idle_wait=3)
+            pct = await self.bot.apple_volume(valeur)
         except (UIError, asyncio.TimeoutError) as e:
             await interaction.followup.send(f"⚠️ Volume inaccessible : {e or 'Apple Music ne répond pas'}")
             return
-        pct = round(got * 100)
         bar = "▰" * round(pct / 10) + "▱" * (10 - round(pct / 10))
         if valeur is None:
             await interaction.followup.send(f"🔊 Volume Apple Music : **{pct} %** {bar}")
@@ -182,8 +179,7 @@ class DJ(commands.Cog):
             await interaction.response.send_message(f"🔊 Diffusion : {st.status()}", ephemeral=True)
             return
         if action.value == "stop":
-            await st.stop()
-            self.bot.store.set("stream_channel_id", None)
+            await self.bot.stop_broadcast()
             await interaction.response.send_message("🔇 Diffusion du bot arrêtée.", ephemeral=True)
             return
         target = salon or self.bot.voice_channel()
@@ -192,16 +188,12 @@ class DJ(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            await st.start(target.id)
+            doubled = await self.bot.start_broadcast(target)
         except Exception as e:
-            await st.stop()
             await interaction.followup.send(f"⚠️ Impossible de diffuser dans {target.mention} : {e}", ephemeral=True)
             return
-        self.bot.store.set("stream_channel_id", target.id)
         warn = ""
-        rid = self.bot.config.radio_account_id
-        radio = target.guild.get_member(rid) if rid else None
-        if radio and radio.voice and radio.voice.channel and radio.voice.channel.id == target.id and not radio.voice.self_mute:
+        if doubled:
             warn = "\n⚠️ RADIO CREEP diffuse aussi dans ce salon : le son est **doublé**. Déconnecte-le (ou coupe son micro)."
         await interaction.followup.send(
             f"🔊 Le bot diffuse dans {target.mention} ({st.bitrate} kbps). Il s'y reconnectera tout seul, "
@@ -218,11 +210,7 @@ class DJ(commands.Cog):
         if req is None or req.status not in ("pending", "approved", "queued"):
             await interaction.response.send_message(f"Demande #{id} introuvable ou déjà terminée.", ephemeral=True)
             return
-        in_apple = req.status == "queued"
-        # Déjà dans Apple Music : on ne touche pas à sa file (ça volerait le focus du PC),
-        # le bot sautera le morceau s'il démarre.
-        req.skip_if_played = in_apple
-        self.bot.jukebox.set_status(req, "removed", note=f"par {interaction.user.display_name}")
+        in_apple = self.bot.remove_request(req, interaction.user.display_name)
         await self.bot.refresh_notifications(req, f"Retirée par {interaction.user.display_name}")
         extra = "\nElle était déjà dans Apple Music : je la sauterai si elle démarre." if in_apple else ""
         await interaction.response.send_message(f"🗑️ Demande #{id} (**{req.label}**) retirée.{extra}", ephemeral=True)

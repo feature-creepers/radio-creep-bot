@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import logging
+import time
+from typing import Any
 
 import discord
 from discord import app_commands
@@ -10,10 +12,10 @@ from discord.ext import commands
 
 from .applemusic_ui import AppleMusicUI, PlaylistInfo, UIError
 from .catalog import Catalog
-from .favorites import Favorites
+from .favorites import Favorites, track_key
 from .config import DATA_DIR, Config
 from .jukebox import MAX_PUSH_ATTEMPTS, Jukebox, Request
-from .library import Library
+from .library import Library, Track
 from .smtc import AppleMusicMedia, NowPlaying
 from .state import JsonStore
 from .station import AutoStation
@@ -23,6 +25,8 @@ log = logging.getLogger(__name__)
 
 POLL_SECONDS = 2.0
 UI_TIMEOUT = 45.0  # une opération d'interface ne doit jamais bloquer le bot indéfiniment
+STREAM_RETRY = 15.0
+HISTORY_SIZE = 40
 
 
 class NotDJ(app_commands.CheckFailure):
@@ -42,14 +46,14 @@ def seconds_since_last_input() -> float:
 
 
 class RadioBot(commands.Bot):
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, store: JsonStore | None = None):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.voice_states = True  # qui est dans le salon -radio
         intents.members = True  # (privilégié) pour connaître les membres du vocal dès le démarrage
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, help_command=None)
         self.config = config
-        self.store = JsonStore(DATA_DIR / "state.json")
+        self.store = store or JsonStore(DATA_DIR / "state.json")
         self.media = AppleMusicMedia()
         self.ui = AppleMusicUI()
         self.library = Library(config.library_xml, config.library_dirs, DATA_DIR / "library_cache.json")
@@ -61,11 +65,19 @@ class RadioBot(commands.Bot):
         self.station = AutoStation(self)
         self.playlists: list[PlaylistInfo] = []
         self.now: NowPlaying | None = None
+        self.now_at = 0.0  # horloge (monotonic) de la dernière lecture réussie de `now`
+        self.started_at = time.time()
         self.request_mode: str = self.store.get("request_mode") or config.request_mode
         # demande → messages de notification DJ (pour les mettre à jour partout)
         self.notif_messages: dict[int, list[discord.Message]] = {}
         self._poll_task: asyncio.Task | None = None
         self._pump_lock = asyncio.Lock()
+        self.pushing: Request | None = None  # demande en cours d'insertion dans Apple Music
+        self._ui_lock = asyncio.Lock()
+        self.ui_busy: tuple[str, float] | None = None  # (opération, début) dans l'appli
+        self.ui_last: tuple[bool, str, float] | None = None  # (réussie, message, date) de la dernière
+        self.volume_known: int | None = None  # dernier volume lu ou réglé (le lire ouvre un popup)
+        self.panel: Any = None
 
     # ------------------------------------------------------------ démarrage
     async def setup_hook(self) -> None:
@@ -102,8 +114,27 @@ class RadioBot(commands.Bot):
         asyncio.create_task(self.reload_library())
         asyncio.create_task(self.refresh_playlists())
         self._poll_task = asyncio.create_task(self._poll_loop())
+        await self._start_panel()
+
+    async def _start_panel(self) -> None:
+        """Panneau de contrôle local. Quoi qu'il lui arrive, la radio continue."""
+        if not self.config.panel:
+            log.info("panneau de contrôle désactivé (PANEL=false)")
+            return
+        try:
+            from .panel.server import PanelServer
+
+            self.panel = PanelServer(self, self.config.panel_port)
+            self.panel.launch()
+        except Exception:
+            log.exception("panneau de contrôle indisponible, le bot continue sans lui")
 
     async def close(self) -> None:
+        if self.panel is not None:
+            try:
+                await self.panel.stop()
+            except Exception:
+                log.debug("arrêt du panneau", exc_info=True)
         await self.catalog.close()
         await super().close()
 
@@ -125,10 +156,22 @@ class RadioBot(commands.Bot):
         return self.config.stream_channel_id if stored == "env" else stored
 
     async def _start_stream(self, channel_id: int) -> None:
-        try:
-            await self.streamer.start(channel_id)
-        except Exception as e:  # le superviseur réessaie toutes les 15 s
-            log.warning("diffusion : démarrage impossible (%s), nouvel essai bientôt", e)
+        # Le superviseur de la diffusion ne démarre qu'après une première connexion réussie :
+        # tant qu'elle échoue (Voicemeeter pas encore lancé, réseau absent), on réessaie ici.
+        failures = 0
+        while True:
+            try:
+                await self.streamer.start(channel_id)
+                return
+            except Exception as e:
+                failures += 1
+                self.streamer.last_error = str(e)
+                log.warning("diffusion : démarrage impossible (%s), nouvel essai dans %.0f s", e, STREAM_RETRY)
+                if failures == 3:
+                    await self.alert_owner(f"🔇 La diffusion du bot n'arrive pas à démarrer : {e}")
+            await asyncio.sleep(STREAM_RETRY)
+            if self.streamer.channel_id != channel_id:
+                return  # /diffusion ou le panneau a pris la main entre-temps
 
     async def alert_owner(self, text: str) -> None:
         """MP au propriétaire (OWNER_ID)."""
@@ -181,7 +224,25 @@ class RadioBot(commands.Bot):
         """Opération dans l'interface d'Apple Music. Attend d'abord que le PC soit inactif
         (clavier/souris) depuis UI_IDLE_SECONDS, au plus `idle_wait` secondes (None = sans limite)."""
         await self.wait_user_idle(idle_wait)
-        return await asyncio.wait_for(self.ui.run(fn, *args), UI_TIMEOUT)
+        # Une opération à la fois, chacune avec ses 45 s : attendre son tour ne compte pas.
+        async with self._ui_lock:
+            self.ui_busy = (fn.__name__, time.time())
+            problem = ""
+            try:
+                return await asyncio.wait_for(self.ui.run(fn, *args), UI_TIMEOUT)
+            except asyncio.TimeoutError:
+                problem = "Apple Music n'a pas répondu à temps"
+                raise
+            except UIError as e:
+                problem = str(e)
+                raise
+            except Exception as e:  # erreur COM, par exemple : les appelants ne gèrent que UIError
+                log.exception("interface Apple Music (%s)", fn.__name__)
+                problem = f"erreur inattendue de l'interface ({type(e).__name__})"
+                raise UIError(problem) from e
+            finally:
+                self.ui_busy = None
+                self.ui_last = (not problem, problem, time.time())
 
     async def wait_user_idle(self, max_wait: float | None) -> None:
         need = self.config.ui_idle_seconds
@@ -201,9 +262,9 @@ class RadioBot(commands.Bot):
         except Exception:
             log.exception("chargement de la bibliothèque impossible")
 
-    async def refresh_playlists(self) -> str | None:
+    async def refresh_playlists(self, idle_wait: float | None = 20.0) -> str | None:
         try:
-            self.playlists = await self.ui_call(self.ui.list_playlists)
+            self.playlists = await self.ui_call(self.ui.list_playlists, idle_wait=idle_wait)
             log.info("%d playlists trouvées dans Apple Music", len(self.playlists))
             return None
         except (UIError, asyncio.TimeoutError) as e:
@@ -219,12 +280,13 @@ class RadioBot(commands.Bot):
             try:
                 np = await self.media.now_playing()
                 prev = self.now
-                self.now = np
+                self.now, self.now_at = np, time.monotonic()
                 self.station.observe(np)
                 if np is not None and (prev is None or np.key != prev.key):
                     log.info("à l'antenne : %s — %s", np.title, np.artist)
                     self.store.set("last_track", [np.title, np.artist])
                     req = await self._on_new_track(np)
+                    self._remember_track(np, req)
                     self.dispatch("track_change", np, req)
                 elif np is not None and prev is not None and np.playing != prev.playing:
                     self.dispatch("playback_state", np)
@@ -232,7 +294,72 @@ class RadioBot(commands.Bot):
                 log.exception("lecture SMTC")
             await asyncio.sleep(POLL_SECONDS)
 
+    def _remember_track(self, np: NowPlaying, req: Request | None) -> None:
+        """Derniers titres passés (panneau de contrôle), du plus ancien au plus récent."""
+        hist = list(self.store.get("history") or [])
+        if hist and hist[-1]["t"] == np.title and hist[-1]["a"] == np.artist:
+            return
+        by = req.requester_name if req else ""
+        hist.append({"t": np.title, "a": np.artist, "al": np.album, "ts": time.time(), "by": by})
+        self.store.set("history", hist[-HISTORY_SIZE:])
+
+    # ------------------------------------------------------------ réglages (Discord et panneau)
+    def set_request_mode(self, mode: str) -> None:
+        self.request_mode = mode
+        self.store.set("request_mode", mode)
+
+    async def apple_volume(self, percent: int | None = None, idle_wait: float | None = 3) -> int:
+        """Lit (ou règle, de 0 à 100) le volume de l'appli. Lève UIError ou TimeoutError."""
+        got = await self.ui_call(self.ui.volume, None if percent is None else percent / 100, idle_wait=idle_wait)
+        self.volume_known = round(got * 100)
+        return self.volume_known
+
+    def station_seed(self) -> tuple[str, str] | None:
+        """Morceau de référence d'une station : celui en cours, sinon le dernier entendu."""
+        if self.now is not None:
+            return self.now.title, self.now.artist
+        last = self.store.get("last_track")
+        return (last[0], last[1]) if last else None
+
+    def track_named(self, title: str, artist: str, album: str = "") -> Track:
+        """Morceau connu par son titre (favori, historique) : le fichier de la radio si on l'a,
+        sinon le catalogue Apple Music (recherche titre + artiste)."""
+        track = self.library.find_local(title, artist)
+        if track is None:
+            track = Track(id=f"ct:fav:{track_key(title, artist)}", title=title, artist=artist, album=album, duration=0)
+            self.catalog.tracks[track.id] = track
+        return track
+
+    async def start_broadcast(self, channel) -> bool:
+        """Le bot diffuse dans ce salon, et s'en souvient. Vrai si RADIO CREEP y diffuse aussi
+        (son doublé). En cas d'échec, tout est arrêté et l'erreur remonte."""
+        try:
+            await self.streamer.start(channel.id)
+        except Exception:
+            await self.streamer.stop()
+            raise
+        self.store.set("stream_channel_id", channel.id)
+        return self.radio_account_talks_in(channel)
+
+    async def stop_broadcast(self) -> None:
+        await self.streamer.stop()
+        self.store.set("stream_channel_id", None)
+
+    def radio_account_talks_in(self, channel) -> bool:
+        rid = self.config.radio_account_id
+        radio = channel.guild.get_member(rid) if rid else None
+        voice = radio.voice if radio else None
+        return bool(voice and voice.channel and voice.channel.id == channel.id and not voice.self_mute)
+
     # ------------------------------------------------------------ demandes
+    def remove_request(self, req: Request, who: str) -> bool:
+        """Retire une demande active. Vrai si elle était déjà dans Apple Music : on ne touche pas
+        à sa file (ça volerait le focus du PC), le bot sautera le morceau s'il démarre."""
+        in_apple = req.status == "queued"
+        req.skip_if_played = in_apple
+        self.jukebox.set_status(req, "removed", note=f"par {who}")
+        return in_apple
+
     async def submit_request(self, req: Request) -> str:
         """Applique le mode courant à une nouvelle demande. Renvoie le message pour le membre."""
         if self.request_mode == "auto":
@@ -269,6 +396,7 @@ class RadioBot(commands.Bot):
             if req is None:
                 return
             err = ""
+            self.pushing = req
             try:
                 await self.ui_call(
                     self.ui.push_next, req.title, req.artist, req.album, req.hint, req.from_catalog, idle_wait=0
@@ -280,6 +408,16 @@ class RadioBot(commands.Bot):
             except Exception as e:
                 log.exception("enqueue")
                 err = f"erreur inattendue : {e}"
+            finally:
+                self.pushing = None
+            if req.status != "approved":
+                # retirée ou refusée pendant l'ajout (jusqu'à ~10 s) : elle ne doit pas ressusciter
+                if not err:
+                    req.skip_if_played = True
+                    self.jukebox.save()
+                log.info("demande #%d retirée pendant son ajout", req.id)
+                asyncio.create_task(self.pump())
+                return
             if not err:
                 req.pushed = True
                 req.push_key = list(self.now.key) if self.now else None
