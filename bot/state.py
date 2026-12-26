@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -16,10 +17,16 @@ class JsonStore:
         self.data: dict[str, Any] = {}
         if path.exists():
             try:
-                self.data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("contenu inattendu")
+                self.data = data
+            except (OSError, ValueError):  # ValueError : JSON ou encodage abîmé (coupure de courant)
                 log.exception("state illisible, on repart de zéro (copie en .bak)")
-                path.replace(path.with_suffix(".bak"))
+                try:
+                    path.replace(path.with_suffix(".bak"))
+                except OSError:
+                    log.exception("copie de secours impossible")
 
     def get(self, key: str, default: Any = None) -> Any:
         return self.data.get(key, default)
@@ -32,4 +39,14 @@ class JsonStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        # Sous Windows, une sauvegarde ou un antivirus peut tenir le fichier un court instant
+        for attempt in range(4):
+            try:
+                os.replace(tmp, self.path)
+                return
+            except PermissionError:
+                if attempt == 3:
+                    # L'état reste bon en mémoire : la prochaine écriture le reprendra en entier
+                    log.error("écriture de %s impossible (fichier occupé)", self.path.name)
+                    return
+                time.sleep(0.05)

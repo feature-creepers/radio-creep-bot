@@ -106,6 +106,18 @@ def _is_cloaked(hwnd: int) -> bool:
     return val.value != 0
 
 
+def window_state() -> str:
+    """État de la fenêtre d'Apple Music, sans y toucher : "closed", "hidden" (autre bureau
+    virtuel : interface invisible), "minimized" ou "open"."""
+    hwnds = _apple_music_windows()
+    if not hwnds:
+        return "closed"
+    visible = [h for h in hwnds if not _is_cloaked(h)]
+    if not visible:
+        return "hidden"
+    return "minimized" if ctypes.windll.user32.IsIconic(visible[0]) else "open"
+
+
 WS_EX_NOACTIVATE = 0x08000000
 _GWL_EXSTYLE = -20
 
@@ -182,7 +194,9 @@ class PlaylistInfo:
 
 class AppleMusicUI:
     def __init__(self) -> None:
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="uia", initializer=self._init_thread)
+        # Pas d'`initializer` : s'il échoue une fois, Python condamne le pool jusqu'au redémarrage
+        # (vécu du 2026-11-26 au 2026-12-18). _in_thread initialise au premier appel, et réessaie.
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="uia")
         self.auto: Any = None
         self._elem3: Any = None
         self._core: Any = None
@@ -194,18 +208,31 @@ class AppleMusicUI:
 
         auto.InitializeUIAutomationInCurrentThread()
         auto.SetGlobalSearchTimeout(2)
+        # Génère comtypes.gen.UIAutomationClient s'il n'existe pas encore (environnement Python neuf)
+        from comtypes.client import GetModule
+
+        GetModule("UIAutomationCore.dll")
         from comtypes.gen.UIAutomationClient import IUIAutomationElement3
 
         import uiautomation.uiautomation as core
 
-        self.auto = auto
         self._core = core
         self._elem3 = IUIAutomationElement3
+        self.auto = auto  # en dernier : sa présence veut dire « prêt »
 
     async def run(self, fn: Callable[..., Any], *args: Any) -> Any:
         """Exécute une opération d'interface dans le thread UIA."""
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, self._call_shown, fn, *args)
+        return await loop.run_in_executor(self._executor, self._in_thread, fn, *args)
+
+    def _in_thread(self, fn: Callable[..., Any], *args: Any) -> Any:
+        if self.auto is None:
+            try:
+                self._init_thread()
+            except Exception as e:
+                log.exception("initialisation d'UI Automation impossible")
+                raise UIError(f"le pilotage d'Apple Music n'a pas pu démarrer ({type(e).__name__})") from e
+        return self._call_shown(fn, *args)
 
     def _call_shown(self, fn: Callable[..., Any], *args: Any) -> Any:
         """Encadre chaque opération pour ne jamais gêner l'utilisateur du PC.

@@ -1,12 +1,15 @@
 """File des demandes (/request), persistée dans data/state.json."""
 from __future__ import annotations
 
+import logging
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 
 from .library import Track
 from .state import JsonStore
 from .textutil import artist_matches, same_title
+
+log = logging.getLogger(__name__)
 
 # Cycle de vie d'une demande :
 #   pending  → en attente d'un DJ (modes approve/manual, ou échec de l'ajout automatique)
@@ -62,9 +65,21 @@ class Jukebox:
         self.store = store
         self.max_pending_per_user = max_pending_per_user
         self.max_queue = max_queue
-        self.requests: list[Request] = [Request(**r) for r in store.get("requests", [])]
+        self.requests: list[Request] = self._load(store.get("requests") or [])
         self._next_id = max((r.id for r in self.requests), default=0) + 1
         self._prune()
+
+    @staticmethod
+    def _load(rows: list) -> list[Request]:
+        """Une ligne abîmée ou écrite par une autre version ne doit pas empêcher le bot de démarrer."""
+        known = {f.name for f in fields(Request)}
+        out = []
+        for r in rows:
+            try:
+                out.append(Request(**{k: v for k, v in r.items() if k in known}))
+            except (AttributeError, TypeError):
+                log.warning("demande illisible ignorée dans state.json")
+        return out
 
     def _save(self) -> None:
         self.store.set("requests", [asdict(r) for r in self.requests])

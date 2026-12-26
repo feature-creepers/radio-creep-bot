@@ -71,6 +71,7 @@ class Library:
         self._haystack: list[str] = []
         self._words: list[set[str]] = []
         self._vocab: list[str] = []
+        self._by_title: dict[str, list[Track]] = {}  # titre normalisé → morceaux
         self.extra: dict[str, Track] = {}  # morceaux trouvés via Apple Music (pour les menus de sélection)
         self.source = "vide"
         self.loaded_at: float = 0.0
@@ -81,10 +82,16 @@ class Library:
         t0 = time.monotonic()
         if self.xml_path and self.xml_path.exists():
             tracks = self._load_xml(self.xml_path)
-            self.source = f"export XML ({self.xml_path.name})"
+            source = f"export XML ({self.xml_path.name})"
         else:
             tracks = self._scan_dirs()
-            self.source = f"scan de {len(self.dirs)} dossier(s)"
+            source = f"scan de {len(self.dirs)} dossier(s)"
+        self.index(tracks, source)
+        log.info("bibliothèque : %d morceaux (%s) en %.1fs", len(self.tracks), source, time.monotonic() - t0)
+
+    def index(self, tracks: list[Track], source: str) -> None:
+        """Construit l'index de recherche. Tout est calculé d'abord et affecté à la fin : une
+        recherche faite pendant un /reload voit l'ancien index ou le nouveau, jamais un mélange."""
         # dédoublonnage titre+artiste (un même morceau en plusieurs formats)
         seen: set[tuple[str, str]] = set()
         uniq = []
@@ -93,13 +100,17 @@ class Library:
             if k not in seen:
                 seen.add(k)
                 uniq.append(t)
-        self.tracks = uniq
-        self.by_id = {t.id: t for t in uniq}
-        self._haystack = [norm(f"{t.title} {t.artist} {t.album}") for t in uniq]
-        self._words = [set(h.split()) for h in self._haystack]
-        self._vocab = sorted(set().union(*self._words)) if self._words else []
+        haystack = [norm(f"{t.title} {t.artist} {t.album}") for t in uniq]
+        words = [set(h.split()) for h in haystack]
+        vocab = sorted(set().union(*words)) if words else []
+        by_title: dict[str, list[Track]] = {}
+        for t in uniq:
+            by_title.setdefault(norm(t.title), []).append(t)
+        by_id = {t.id: t for t in uniq}
+        self.tracks, self.by_id, self._by_title = uniq, by_id, by_title
+        self._haystack, self._words, self._vocab = haystack, words, vocab
+        self.source = source
         self.loaded_at = time.time()
-        log.info("bibliothèque : %d morceaux (%s) en %.1fs", len(uniq), self.source, time.monotonic() - t0)
 
     def _load_xml(self, path: Path) -> list[Track]:
         with path.open("rb") as f:
@@ -144,6 +155,9 @@ class Library:
         for root_dir in self.dirs:
             if not root_dir.exists():
                 log.warning("dossier introuvable : %s", root_dir)
+                # disque débranché : on garde ses tags en cache, pour ne pas tout relire à son retour
+                prefix = os.path.join(str(root_dir), "")
+                new_cache.update({k: v for k, v in cache.items() if k.startswith(prefix)})
                 continue
             for dirpath, _, files in os.walk(root_dir):
                 for name in files:
@@ -186,7 +200,8 @@ class Library:
     # ------------------------------------------------------------ recherche
     def search(self, query: str, limit: int = 10) -> list[Track]:
         q = norm(query)
-        if not q or not self.tracks:
+        tracks, haystack, all_words, vocab = self.tracks, self._haystack, self._words, self._vocab
+        if not q or not tracks:
             return []
         tokens = q.split()
         # CHAQUE mot tapé doit correspondre à un mot du morceau (titre, artiste ou album) :
@@ -197,27 +212,27 @@ class Library:
         for fuzzy in (False, True):
             accepted: list[set[str]] = []
             for tok in tokens:
-                ok = {w for w in self._vocab if w.startswith(tok) or (len(tok) >= 3 and tok in w)}
+                ok = {w for w in vocab if w.startswith(tok) or (len(tok) >= 3 and tok in w)}
                 if fuzzy and len(tok) >= 4:
                     ok |= {
                         w
-                        for w, _, _ in process.extract(tok, self._vocab, scorer=fuzz.ratio, score_cutoff=80, limit=40)
+                        for w, _, _ in process.extract(tok, vocab, scorer=fuzz.ratio, score_cutoff=80, limit=40)
                         if len(w) >= 4
                     }
                 if not ok:
                     break
                 accepted.append(ok)
             else:
-                hits = [i for i, words in enumerate(self._words) if all(words & ok for ok in accepted)]
+                hits = [i for i, words in enumerate(all_words) if all(words & ok for ok in accepted)]
             if hits:
                 break
 
         def rank(i: int):
-            h = self._haystack[i]
+            h = haystack[i]
             exact = all(tok in h for tok in tokens)
-            return (not exact, -fuzz.WRatio(q, h), not norm(self.tracks[i].title).startswith(q))
+            return (not exact, -fuzz.WRatio(q, h), not norm(tracks[i].title).startswith(q))
 
-        return [self.tracks[i] for i in sorted(hits, key=rank)[:limit]]
+        return [tracks[i] for i in sorted(hits, key=rank)[:limit]]
 
     def get(self, track_id: str) -> Track | None:
         return self.by_id.get(track_id) or self.extra.get(track_id)
@@ -231,11 +246,8 @@ class Library:
         return t
 
     def find_local(self, title: str, artist: str = "") -> Track | None:
-        nt, na = norm(title), norm(artist)
-        return next(
-            (t for t in self.tracks if norm(t.title) == nt and (not artist or norm(t.artist) == na)), None
-        )
+        na = norm(artist)
+        return next((t for t in self._by_title.get(norm(title), []) if not artist or norm(t.artist) == na), None)
 
     def has_local(self, title: str, artist: str = "") -> bool:
-        nt = norm(title)
-        return any(norm(t.title) == nt and (not artist or norm(t.artist) == norm(artist)) for t in self.tracks)
+        return self.find_local(title, artist) is not None

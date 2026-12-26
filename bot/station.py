@@ -78,6 +78,10 @@ class AutoStation:
         log.info("file Apple Music terminée après « %s » : station automatique", last.title)
         asyncio.create_task(self.launch(last.title, last.artist, auto=True))
 
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
     async def launch(self, title: str, artist: str, auto: bool = False) -> str:
         """Crée la station et vérifie qu'elle joue. Renvoie "lcd"/"catalog". Lève UIError."""
         self._busy = True
@@ -93,7 +97,7 @@ class AutoStation:
                 await asyncio.sleep(1.0)
                 try:
                     np = await self.bot.media.now_playing()
-                except asyncio.TimeoutError:
+                except Exception:  # SMTC muet ou en erreur un instant : on réessaie
                     continue
                 if np is not None and np.playing:
                     playing = True

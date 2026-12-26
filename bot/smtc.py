@@ -52,7 +52,15 @@ def split_artist_album(artist_field: str, album_field: str) -> tuple[str, str]:
     return artist.strip(), album.strip()
 
 
+# Entre deux files, l'appli publie ce faux titre, sans artiste. Le prendre pour un morceau
+# l'annonçait sur Discord, faisait croire qu'une demande était perdue et servait de modèle à la station.
+NOTHING = "Not Playing"
+
 SMTC_TIMEOUT = 8.0  # un appel Windows qui ne répond pas ne doit jamais figer une commande
+
+
+def is_nothing(title: str | None, artist: str | None) -> bool:
+    return not title or (title == NOTHING and not artist)
 
 
 class AppleMusicMedia:
@@ -94,7 +102,7 @@ class AppleMusicMedia:
         if session is None:
             return None
         props = await session.try_get_media_properties_async()
-        if props is None or not props.title:
+        if props is None or is_nothing(props.title, split_artist_album(props.artist, "")[0]):
             return None
         info = session.get_playback_info()
         tl = session.get_timeline_properties()
