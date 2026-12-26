@@ -162,7 +162,7 @@ class UiThread(unittest.IsolatedAsyncioTestCase):
 class Sidebar(unittest.TestCase):
     """Barre latérale réduite en icônes : le bot ne voyait plus aucune playlist (2026-12-26)."""
 
-    def run_with(self, name: str) -> tuple[list, str]:
+    def run_with(self, name: str, call=lambda ui: ui.list_playlists()) -> tuple[list, str]:
         ui, clicks = AppleMusicUI(), []
         toggle = SimpleNamespace(Name=name)
 
@@ -174,11 +174,25 @@ class Sidebar(unittest.TestCase):
         ui._window = lambda: None
         ui._find = lambda w, aid: toggle
         ui._playlist_items = lambda w: [(None, toggle.Name)]
+        ui._submit_search = lambda w, q: self.seen.append((q, toggle.Name))
+        ui._song_rows = lambda w: []
         with mock.patch("bot.applemusic_ui.time.sleep"):
-            return ui.list_playlists() + [len(clicks)], toggle.Name
+            return call(ui) + [len(clicks)], toggle.Name
 
     def test_opened_then_put_back(self):
         self.assertEqual(self.run_with("Open Navigation"), (["Close Navigation", 2], "Open Navigation"))
+
+    def test_search_field_is_there_too(self):
+        """Le champ de recherche disparaît avec la barre : plus de recherche ni d'ajout de morceau."""
+        def search(ui):
+            toggle = ui._find(None, "")
+            toggle.GetTogglePattern = lambda: SimpleNamespace(ToggleState=1)
+            ui._wait = lambda test, timeout: test()
+            return ui._search(None, "toto", "SearchLibrary")
+
+        self.seen = []
+        self.assertEqual(self.run_with("Open Navigation", search), ([2], "Open Navigation"))
+        self.assertEqual(self.seen, [("toto", "Close Navigation")])
 
     def test_left_alone_when_already_open(self):
         self.assertEqual(self.run_with("Close Navigation"), (["Close Navigation", 0], "Close Navigation"))

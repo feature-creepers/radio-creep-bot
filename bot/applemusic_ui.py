@@ -480,22 +480,8 @@ class AppleMusicUI:
         """Recherche dans l'appli (filtre « Your Library » ou « Apple Music »).
         Renvoie les lignes de la section Songs. `accept(lignes)` : attendre que les résultats
         conviennent (évite de lire les résultats de la recherche précédente)."""
-        a = self.auto
-        box = self._find(w, aid=AID["search_box"], ctype=a.ControlType.EditControl)
-        if box is None:
-            raise UIError("Champ de recherche introuvable")
-        vp = box.GetValuePattern()
-        for _ in range(3):  # relit la valeur : si quelqu'un tape/colle dans l'appli au même moment
-            vp.SetValue(query)
-            time.sleep(0.4)
-            if vp.Value == query:
-                break
-        else:
-            raise UIError("Le champ de recherche d'Apple Music ne prend pas le texte")
-        btn = self._find(w, aid=AID["search_button"])
-        if btn is None:
-            raise UIError("Bouton de recherche introuvable")
-        btn.GetInvokePattern().Invoke()
+        with self._sidebar_open(w):  # le champ de recherche est dans la barre latérale
+            self._submit_search(w, query)
         scope = self._wait(lambda: self._find(w, aid=scope_aid), 4.0)
         if scope is None:
             raise UIError(f"Filtre de recherche {scope_aid} introuvable")
@@ -512,6 +498,23 @@ class AppleMusicUI:
 
         return self._wait(rows, 5.0 if accept is None else 7.0) or []
 
+    def _submit_search(self, w, query: str) -> None:
+        box = self._find(w, aid=AID["search_box"], ctype=self.auto.ControlType.EditControl)
+        if box is None:
+            raise UIError("Champ de recherche introuvable")
+        vp = box.GetValuePattern()
+        for _ in range(3):  # relit la valeur : si quelqu'un tape/colle dans l'appli au même moment
+            vp.SetValue(query)
+            time.sleep(0.4)
+            if vp.Value == query:
+                break
+        else:
+            raise UIError("Le champ de recherche d'Apple Music ne prend pas le texte")
+        btn = self._find(w, aid=AID["search_button"])
+        if btn is None:
+            raise UIError("Bouton de recherche introuvable")
+        btn.GetInvokePattern().Invoke()
+
     def _song_rows(self, w) -> list:
         """Lignes de la section Songs de la page de résultats."""
         a = self.auto
@@ -525,8 +528,12 @@ class AppleMusicUI:
         """Recherche « Apple Music » de l'appli : (titre, artiste, explicite), le plus pertinent
         d'abord. C'est la recherche de référence : elle trouve des morceaux que l'API iTunes
         ignore. L'appli montre une dizaine de morceaux par recherche. Ne vole pas le focus."""
-        a = self.auto
         w = self._window()
+        with self._sidebar_open(w):
+            return self._read_catalog(w, query)
+
+    def _read_catalog(self, w, query: str) -> list[tuple[str, str, bool]]:
+        a = self.auto
 
         def signature(rows: list) -> list[list[str]]:
             return [self._texts(r)[:2] for r in rows[:5]]
@@ -859,7 +866,7 @@ class AppleMusicUI:
     @contextmanager
     def _sidebar_open(self, w):
         """Barre latérale réduite en icônes : ses playlists ne s'affichent que dans un menu volant,
-        qui se referme seul. On la déplie le temps de l'opération, puis on la remet comme elle était."""
+        qui se referme seul, et le champ de recherche disparaît. On la déplie le temps de l'opération, puis on la remet comme elle était."""
         toggle = self._find(w, aid=AID["sidebar_toggle"])
         narrow = toggle is not None and toggle.Name == UI_TEXT["open_sidebar"]
         if narrow:
