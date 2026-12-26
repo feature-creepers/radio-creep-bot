@@ -304,5 +304,5 @@ Le panneau, rubrique **Régie**, montre l'état de Discord, d'Apple Music et du 
 | Le bot est hors ligne | `.\scripts\bot.ps1 status`, puis `logs`. Si besoin, `console` pour voir l'erreur en direct |
 | Titres annoncés en double | Deux copies tournent : `.\scripts\bot.ps1 restart` |
 | `/diffusion` : le bot s'allume en vert mais personne n'entend | `/diffusion état` doit afficher « chiffrement OK ». Sinon, vérifie la version de davey : `.\.venv\Scripts\python.exe -m pip show davey` doit donner 0.1.x (la 0.2.0 casse le chiffrement vocal avec discord.py 2.7.1). Réinstalle avec `pip install -r requirements.txt` |
-| `/diffusion état` : « son capté : silence ! » | Apple Music est en pause, ou la sortie B2 de Voicemeeter ne reçoit rien (`STREAM_DEVICE`) |
+| `/diffusion état` : « son capté : silence ! », ou « silence » dans le panneau | Apple Music est en pause, ou sa sortie a changé (ça arrive après une mise à jour de l'appli) : Paramètres Windows ▸ Système ▸ Son ▸ **Volume des applications et préférences de l'appareil** ▸ Apple Music ▸ sortie **Voicemeeter AUX Input**. Sinon, vérifie `STREAM_DEVICE` |
 | L'icône « sourdine » sur le bot en vocal | Normal : son casque est coupé (il n'écoute pas le salon), son micro marche |

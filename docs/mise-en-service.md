@@ -1,10 +1,10 @@
 # Mettre le panneau en service, et revenir en arrière
 
-Rien de ceci n'a été exécuté sur la vraie radio. À lancer dans PowerShell, une étape à la fois.
+Mise en service faite le 2026-12-26. Cette page sert à la refaire, ou à revenir en arrière. À lancer dans PowerShell, une étape à la fois.
 
 **À savoir avant**
-- Au 2026-12-26, le bot ne tourne pas et la tâche `RadioCreepBot` n'existe plus sur le PC (dernière ligne du log : 2026-12-18, 21:36). L'étape 4 la recrée.
-- Le dossier principal contient deux fichiers pas encore enregistrés dans git : `bot\voice.py` (modifié) et `bot\session_volume.py` (nouveau). Ils remettent le volume du bot à 100 dans le mélangeur Windows. Cette branche ne touche ni l'un ni l'autre : ils restent en place, et l'étape 1 en garde une copie.
+- La tâche `RadioCreepBot` avait disparu du PC (dernière ligne du log : 2026-12-18, 21:36). L'étape 4 la recrée.
+- Le dossier principal contient deux fichiers pas encore enregistrés dans git : `bot\voice.py` (modifié) et `bot\session_volume.py` (nouveau). Ils remettent le volume du bot à 100 dans le mélangeur Windows. La branche modifie aussi `voice.py`, à d'autres endroits : git refuse donc de fusionner directement. L'étape 3 met tes lignes de côté, puis les repose.
 - Aucun paquet Python à installer.
 - En démarrant, le bot reprend sa diffusion dans le salon mémorisé. Si RADIO CREEP diffuse déjà par Chrome dans ce salon, le son sera doublé : coupe l'un des deux.
 
@@ -17,13 +17,16 @@ cd C:\Users\victo\GitHub\vbarbanneau\radio-creep-bot
 $s = "$HOME\GitHub\radio-creep-bot-sauvegarde"
 New-Item -ItemType Directory -Force $s
 Copy-Item bot\voice.py, bot\session_volume.py, data\state.json $s
+git diff --output="$s\voice.patch" bot/voice.py
 
 # 2. Arrêter le bot s'il tourne
 .\scripts\bot.ps1 stop
 
 # 3. Prendre la nouvelle version
 git status --short        # attendu : « M bot/voice.py » et « ?? bot/session_volume.py », rien d'autre
+git checkout -- bot/voice.py          # tes lignes sont dans voice.patch
 git merge --ff-only t3/radio-control-panel-ui
+git apply "$s\voice.patch"            # les repose, sans les enregistrer
 git status --short        # attendu : exactement les deux mêmes lignes
 .\scripts\bot.ps1 test    # attendu : OK
 
@@ -58,8 +61,12 @@ Dans cet ordre, du plus discret au plus audible :
 
 ```powershell
 cd C:\Users\victo\GitHub\vbarbanneau\radio-creep-bot
+$s = "$HOME\GitHub\radio-creep-bot-sauvegarde"
 .\scripts\bot.ps1 stop
-git reset --keep 90097bb  # garde les deux fichiers non enregistrés ; refuse plutôt que d'en écraser un
+git diff --output="$s\voice-retour.patch" bot/voice.py
+git checkout -- bot/voice.py
+git reset --keep 90097bb  # refuse plutôt que d'écraser un fichier non enregistré
+git apply "$s\voice-retour.patch"
 git status --short        # attendu : les deux mêmes lignes qu'au départ
 .\scripts\bot.ps1 start
 ```

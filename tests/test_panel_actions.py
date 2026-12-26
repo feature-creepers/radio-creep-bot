@@ -206,6 +206,12 @@ class HealthSound(DemoCase):
         h = self.backend.state()["health"]["sound"]
         self.assertEqual((h["level"], h["text"]), ("bad", "silence"))
 
+    async def test_silence_is_reported_before_anyone_comes(self):
+        """Seul dans le salon, le bot n'est pas chiffré : le silence passait inaperçu."""
+        self.bot.streamer.e2ee_ok = lambda vc: False
+        self.bot.listeners = lambda: []
+        self.assertEqual(self.backend.state()["health"]["sound"]["text"], "silence")
+
 
 class PageAndServerAgree(DemoCase):
     async def test_every_button_has_an_action(self):

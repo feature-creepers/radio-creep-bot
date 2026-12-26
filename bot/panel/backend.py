@@ -594,13 +594,17 @@ class Backend:
         if stream["active"]:
             if not stream["connected"]:
                 return _h("bad", "connexion au salon en cours", stream["error"])
+            silent = stream["level"] is not None and stream["level"] <= -60
+            if silent and np is not None and np.playing:  # à dire même sans auditeur, avant qu'il en vienne
+                return _h("bad", "silence", (
+                    "Apple Music joue, mais Voicemeeter B2 ne reçoit rien. Dans Windows ▸ Son ▸ Volume des "
+                    "applications, sa sortie doit être « Voicemeeter AUX Input »."
+                ))
             if not stream["encrypted"]:
                 if not listeners:
                     return _h("ok", "prêt, personne n'écoute", "Personne dans le salon pour l'instant.")
                 return _h("bad", "chiffrement pas prêt", "Personne n'entend. Le bot se reconnecte tout seul.")
-            if stream["level"] is not None and stream["level"] <= -60:
-                if np is not None and np.playing:
-                    return _h("bad", "silence", "Apple Music joue, mais Voicemeeter B2 ne reçoit rien.")
+            if silent:
                 return _h("ok", "en pause")
             return _h("ok", "le bot diffuse")
         if not self.bot.config.radio_account_id:

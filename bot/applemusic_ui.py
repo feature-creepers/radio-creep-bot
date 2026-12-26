@@ -21,6 +21,7 @@ import ctypes
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -39,6 +40,7 @@ UI_TEXT = {
     "shuffle_prefix": "Shuffle “",
     "create_station": "Create Station",
     "explicit": "Explicit",
+    "open_sidebar": "Open Navigation",  # nom du bouton ☰ quand la barre latérale est réduite en icônes
     "favorite": "Favorite",  # bouton ☆ de la barre de lecture (devient autre chose une fois favori)
 }
 AID = {
@@ -47,6 +49,7 @@ AID = {
     "scope_library": "SearchLibrary",
     "scope_catalog": "SearchAppleMusic",
     "playlists_header": "Sidebar_Header_Playlists",
+    "sidebar_toggle": "Hamburger_Button",
     "queue_toggle": "PlayQueueToggleButton",
     "queue_manual": "PlayQueueListViewManual",
     "queue_next": "PlayQueueListView",
@@ -853,6 +856,23 @@ class AppleMusicUI:
             self._close_menus(w)
 
     # ------------------------------------------------------------ playlists
+    @contextmanager
+    def _sidebar_open(self, w):
+        """Barre latérale réduite en icônes : ses playlists ne s'affichent que dans un menu volant,
+        qui se referme seul. On la déplie le temps de l'opération, puis on la remet comme elle était."""
+        toggle = self._find(w, aid=AID["sidebar_toggle"])
+        narrow = toggle is not None and toggle.Name == UI_TEXT["open_sidebar"]
+        if narrow:
+            toggle.GetInvokePattern().Invoke()
+            if not self._wait(lambda: toggle.Name != UI_TEXT["open_sidebar"], 3.0):
+                raise UIError("La barre latérale d'Apple Music ne s'ouvre pas : déplie-la avec son bouton ☰")
+            time.sleep(0.6)  # fin de l'animation
+        try:
+            yield
+        finally:
+            if narrow and toggle.Name != UI_TEXT["open_sidebar"]:
+                toggle.GetInvokePattern().Invoke()
+
     def _playlist_items(self, w) -> list[tuple[Any, PlaylistInfo]]:
         a = self.auto
         header = self._find(w, aid=AID["playlists_header"])
@@ -895,10 +915,15 @@ class AppleMusicUI:
 
     def list_playlists(self) -> list[PlaylistInfo]:
         w = self._window()
-        return [p for _, p in self._playlist_items(w)]
+        with self._sidebar_open(w):
+            return [p for _, p in self._playlist_items(w)]
 
     def play_playlist(self, aid: str, shuffle: bool = False) -> PlaylistInfo:
         w = self._window()
+        with self._sidebar_open(w):
+            return self._play_from_sidebar(w, aid, shuffle)
+
+    def _play_from_sidebar(self, w, aid: str, shuffle: bool) -> PlaylistInfo:
         try:
             for it, info in self._playlist_items(w):
                 if info.aid != aid:
