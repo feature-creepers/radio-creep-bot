@@ -1,5 +1,7 @@
 # Radio Creep Bot : plan et faisabilité
 
+> Document historique, écrit avant le code. Certains choix ont changé depuis (par exemple, le bot peut diffuser lui-même : `/diffusion`). La référence est le [README](README.md).
+
 Constats faits sur le PC le 2026-11-04, en lecture seule, sans toucher à la lecture en cours.
 
 ## 1. État de la machine

@@ -2,7 +2,8 @@
 
 Bot Discord **officiel** (application du Developer Portal, pas un selfbot) qui transforme la radio 24/7 du serveur **Feature Creepers** en jukebox, piloté depuis le PC de la radio.
 
-- Le son ne change pas : Apple Music → Voicemeeter AUX → B2 → compte **RADIO CREEP** dans Chrome. Le bot **n'entre jamais en vocal** et ne capte aucun son : il **pilote** Apple Music et **informe** le serveur.
+- Le bot **pilote** Apple Music et **informe** le serveur. Un [panneau de contrôle](#panneau-de-contrôle) local évite d'ouvrir Apple Music au quotidien.
+- Le son part d'Apple Music → Voicemeeter AUX → B2, puis arrive sur Discord par l'un de ces deux chemins : le compte **RADIO CREEP** dans Chrome, ou le bot lui-même si `/diffusion` est lancé. Sans `/diffusion`, le bot n'entre pas en vocal et ne capte aucun son.
 - Python 3.12 + discord.py 2. Choisi parce que les deux API Windows nécessaires (SMTC et UI Automation) ont des bibliothèques Python maintenues ; en Node il faudrait un second programme en C#.
 
 ## Commandes
@@ -26,6 +27,40 @@ Bot Discord **officiel** (application du Developer Portal, pas un selfbot) qui t
 | `/station maintenant` · `auto : activer/désactiver` · `état` | DJ | Lance une station Apple Music dans le style du morceau en cours. En automatique (par défaut), le bot le fait seul quand la file Apple Music se termine : la radio ne s'arrête jamais |
 
 Le bot épingle aussi un message d'aide dans le salon texte, poste le titre à chaque changement et affiche « Écoute … » dans son statut.
+
+---
+
+## Panneau de contrôle
+
+![Panneau de contrôle](docs/captures/panneau-grande-fenetre.png)
+
+Une page sombre, servie par le bot sur ce PC, avec tout ce qu'il faut pour tenir la radio : morceau en cours, lecture, volume, recherche et ajout en un clic, demandes, playlists, favoris, historique, station, diffusion et état de santé.
+
+**L'ouvrir** (le bot doit tourner) :
+- `.\scripts\bot.ps1 panel` ouvre une fenêtre dédiée ;
+- `.\scripts\bot.ps1 raccourci`, à faire une fois, crée l'icône « Radio Creep » sur le Bureau ;
+- ou <http://127.0.0.1:8790> dans un navigateur.
+
+**Le voir sans rien risquer** : `.\scripts\bot.ps1 demo` lance une fausse radio, sans Discord ni Apple Music. Le vrai bot peut tourner en même temps. Ctrl+C pour arrêter.
+
+**Le désactiver** : `PANEL=false` dans `.env`, puis `.\scripts\bot.ps1 restart`. Le reste du bot ne change pas.
+
+| Raccourci | Effet |
+|---|---|
+| Espace | Lecture ou pause |
+| Maj + N | Morceau suivant |
+| `/` | Chercher |
+| F | Ajouter le morceau aux favoris |
+| 1 à 6 | Changer de rubrique |
+
+**À savoir**
+- Chaque bouton montre s'il travaille, s'il a réussi ou s'il a échoué, et pourquoi. Ajouter un morceau prend environ 10 s : le bot passe par la fenêtre d'Apple Music, une opération à la fois, comme pour les commandes Discord.
+- Un morceau ajouté depuis le panneau n'attend pas de validation, quel que soit le mode.
+- Le volume affiche « ? » tant qu'il n'a pas été lu : Apple Music ne l'annonce pas, il faut ouvrir son curseur. La suite de la file d'Apple Music se lit aussi à la demande, pour la même raison.
+- Pas de barre de temps cliquable ni de bouton « précédent » : rien de testé sur la vraie radio pour l'instant.
+- L'historique commence au premier démarrage avec le panneau (40 derniers titres).
+
+**Sécurité.** Le panneau n'écoute que sur `127.0.0.1` : aucun réglage ne l'ouvre au réseau. Il vérifie l'adresse et l'origine de chaque demande et exige un jeton, renouvelé à chaque démarrage : un site ouvert dans ton navigateur ne peut ni le lire ni le commander. Un programme installé sur ce PC, lui, pourrait s'en servir. Si le panneau plante ou si son port est pris, le bot continue sans lui et réessaie toutes les minutes.
 
 ---
 
@@ -85,9 +120,10 @@ Pour copier un identifiant : Discord ▸ Paramètres ▸ Avancés ▸ **Mode dé
 | `OWNER_ID` | ton compte perso : reçoit les demandes en MP |
 | `RADIO_ACCOUNT_ID` | le compte RADIO CREEP (exclu du vote de skip) |
 | `DJ_CHANNEL_ID` | optionnel : salon privé où poster aussi les demandes |
-| `REQUEST_MODE` | `approve` conseillé pour commencer |
+| `REQUEST_MODE` | `approve` conseillé pour commencer (`/mode` prime ensuite, voir « Modes de demande ») |
 | `LIBRARY_DIRS` | `E:\Music\iTunes\iTunes Media\Music` (déjà rempli) |
 | `STREAM_CHANNEL_ID` | facultatif : salon où le bot diffuse dès le démarrage. `/diffusion` fait la même chose et prime sur ce réglage |
+| `PANEL` / `PANEL_PORT` | `true` / `8790` : panneau de contrôle local. Facultatif (valeurs par défaut) |
 | `CATALOG` / `CATALOG_COUNTRY` | `true` / `fr` : recherche dans tout le catalogue Apple Music du pays de ton compte. Facultatif (valeurs par défaut) |
 
 ### 5. Préparer Apple Music (important)
@@ -143,8 +179,14 @@ Toutes se lancent dans PowerShell, **depuis le dossier du projet**. Le script `s
 | `.\scripts\bot.ps1 console` | Arrête la tâche et lance le bot dans la console, pour voir les erreurs en direct (Ctrl+C pour quitter, puis `start`) |
 | `.\scripts\bot.ps1 install` | Installe le lancement automatique |
 | `.\scripts\bot.ps1 uninstall` | Supprime le lancement automatique |
+| `.\scripts\bot.ps1 panel` | Ouvre le panneau de contrôle |
+| `.\scripts\bot.ps1 raccourci` | Crée l'icône du panneau sur le Bureau |
+| `.\scripts\bot.ps1 demo` | Panneau de démonstration, sans Discord ni Apple Music |
+| `.\scripts\bot.ps1 test` | Lance les tests, sans toucher à la radio |
 
 Si PowerShell refuse d'exécuter le script (« l'exécution de scripts est désactivée »), préfixe la commande, par exemple : `powershell -ExecutionPolicy Bypass -File scripts\bot.ps1 status`. Pour l'autoriser une fois pour toutes pour ton compte : `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+Première mise en service du panneau et retour en arrière : [docs/mise-en-service.md](docs/mise-en-service.md).
 
 ### Équivalents sans le script
 
@@ -170,13 +212,13 @@ Get-Content logs\bot.log -Wait -Encoding UTF8             # suivi en direct
 | Je veux… | Faire |
 |---|---|
 | Changer un réglage (mode, salon, limites…) | Modifier `.env`, puis `.\scripts\bot.ps1 restart` |
-| Changer le mode des demandes sans redémarrer | `/mode` sur Discord (le choix est conservé aux redémarrages) |
-| Prendre en compte de nouveaux morceaux ou playlists | `/reload` sur Discord |
+| Changer le mode des demandes sans redémarrer | Le panneau, ou `/mode` sur Discord (le choix est conservé aux redémarrages) |
+| Prendre en compte de nouveaux morceaux ou playlists | Panneau ▸ Régie ▸ **Recharger**, ou `/reload` sur Discord |
 | Mettre à jour les dépendances | `.\scripts\bot.ps1 stop`, puis `.\.venv\Scripts\python.exe -m pip install -U -r requirements.txt`, puis `start` |
-| Repartir d'une file vide | `stop`, supprimer `data\state.json`, puis `start` (le message d'aide sera recréé) |
+| Repartir d'une file vide | Panneau ▸ File ▸ **Retirer** sur chaque demande, ou `/retirer`. Ne supprime pas `data\state.json` : il contient aussi les favoris de tout le monde, le mode, le salon de diffusion et l'historique |
 | Changer de token (fuite, reset) | Developer Portal ▸ Bot ▸ Reset Token, coller dans `.env`, puis `restart` |
 
-Fichiers utiles : `logs\bot.log` (tourne sur 5 fichiers de 2 Mo), `data\state.json` (file des demandes, favoris, mode, salon de diffusion, station auto, ID du message épinglé), `data\library_cache.json` (cache du scan de la bibliothèque, se reconstruit tout seul).
+Fichiers utiles : `logs\bot.log` (tourne sur 5 fichiers de 2 Mo), `data\state.json` (file des demandes, favoris, mode, salon de diffusion, station auto, historique, ID du message épinglé), `data\library_cache.json` (cache du scan de la bibliothèque, se reconstruit tout seul).
 
 ---
 
@@ -226,7 +268,7 @@ Le salon `-radio` est à 256 kbps ; les autres salons du serveur à 96 kbps, ce 
 
 ### Modes de demande (`REQUEST_MODE`, ou `/mode` à chaud)
 
-Le mode choisi avec `/mode` est mémorisé (`data/state.json`) et **prime sur `REQUEST_MODE`** du `.env`, même après un redémarrage. Mode actuel : `auto`.
+Le mode choisi avec `/mode` est mémorisé (`data/state.json`) et **prime sur `REQUEST_MODE`** du `.env`, même après un redémarrage. Le mode en cours s'affiche dans le panneau, en haut des demandes.
 
 - `auto` : la demande entre directement dans la file du bot. En cas d'échec, les DJ sont prévenus.
 - `approve` : tu (ou un DJ) reçois la demande avec les boutons **Ajouter** / **C'est fait** / **Refuser**. « Ajouter » laisse le bot l'insérer.
@@ -246,8 +288,13 @@ Les notifications partent en MP à `OWNER_ID` et, si configuré, dans `DJ_CHANNE
 
 ## Dépannage
 
+Le panneau, rubrique **Régie**, montre l'état de Discord, d'Apple Music et du son, puis les derniers problèmes.
+
 | Symptôme | Piste |
 |---|---|
+| Le panneau ne s'ouvre pas | Le bot tourne-t-il ? `.\scripts\bot.ps1 status`. `PANEL` vaut-il `false` dans `.env` ? Le log dit « port 8790 indisponible » : un autre programme l'occupe, choisis un autre `PANEL_PORT`, puis `restart` |
+| Le panneau affiche « Hors ligne » | Le bot est arrêté ou redémarre. La page se reconnecte toute seule |
+| « Le pilotage d'Apple Music n'a pas pu démarrer » | Le bot réessaie à chaque action. Si ça dure : `.\scripts\bot.ps1 restart`, puis `logs` |
 | « Fenêtre Apple Music … sur un autre bureau virtuel » | Épingle-la sur tous les bureaux (étape 5) |
 | `/now` : « Rien ne joue » | Apple Music doit être ouvert et avoir joué au moins un morceau depuis son lancement |
 | Problème d'identifiant ou de permission | `python -m bot.discordcheck` vérifie token, serveur, salons, rôle, membres et permissions (n'envoie rien) |
