@@ -36,14 +36,34 @@ Le bot épingle aussi un message d'aide dans le salon texte, poste le titre à c
 
 Une page sombre, servie par le bot sur ce PC, avec tout ce qu'il faut pour tenir la radio : morceau en cours, lecture, volume, recherche et ajout en un clic, demandes, playlists, favoris, historique, station, diffusion et état de santé.
 
-**L'ouvrir** (le bot doit tourner) :
-- `.\scripts\bot.ps1 panel` ouvre une fenêtre dédiée ;
+**L'ouvrir** :
+- l'icône « Radio Creep » du Bureau, ou `.\scripts\bot.ps1 panel`, ouvre une fenêtre dédiée. Si le programme est arrêté, elle le démarre d'abord (tâche planifiée `RadioCreepBot`) ;
 - `.\scripts\bot.ps1 raccourci`, à faire une fois, crée l'icône « Radio Creep » sur le Bureau ;
 - ou <http://127.0.0.1:8790> dans un navigateur.
 
+**Activer ou désactiver le bot.** L'interrupteur est en haut de la page, toujours visible.
+
+| | Bot activé | Bot désactivé |
+|---|---|---|
+| Sur Discord | En ligne : diffusion, commandes, annonces, messages privés | Hors ligne : il quitte le salon vocal et ne répond plus |
+| Demandes | Ajoutées selon le mode | Gardées, elles attendent le retour |
+| Apple Music | Piloté par le bot et par le panneau | Continue sans changement. Lecture, volume, recherche, playlists, favoris et station lancée à la main marchent depuis le panneau |
+| Station automatique | Prend le relais en fin de file | En pause |
+
+- Si des gens écoutent, le panneau dit combien et demande confirmation avant de couper.
+- Au retour, le bot reprend sa diffusion dans le même salon, avec sa file, son mode et ses favoris. Il n'épingle pas une deuxième aide et ne réannonce pas le morceau déjà annoncé.
+- Le choix est gardé dans `data\state.json` : un bot désactivé le reste après un redémarrage du PC, et le panneau s'ouvre quand même.
+- « Bot en attente » (orange) : le bot est activé mais Discord ne répond pas. Il réessaie seul, de 5 s à 1 min entre deux essais. L'interrupteur permet d'arrêter ces essais.
+- Les commandes restent listées dans Discord quand le bot est désactivé, mais Discord répond que l'application ne réagit pas.
+- `.\scripts\bot.ps1 stop` arrête tout, panneau compris. L'interrupteur, lui, garde le panneau ouvert.
+
+![Bot désactivé](docs/captures/bot-desactive-grande-fenetre.png)
+
 **Le voir sans rien risquer** : `.\scripts\bot.ps1 demo` lance une fausse radio, sans Discord ni Apple Music. Le vrai bot peut tourner en même temps. Ctrl+C pour arrêter.
 
-**Le désactiver** : `PANEL=false` dans `.env`, puis `.\scripts\bot.ps1 restart`. Le reste du bot ne change pas.
+Avec `python -m bot.panel.demo --panne retour`, Discord refuse les deux premiers essais à chaque activation.
+
+**Se passer du panneau** : `PANEL=false` dans `.env`, puis `.\scripts\bot.ps1 restart`. Le reste ne change pas. Sans panneau, l'interrupteur est ignoré et le bot est toujours activé.
 
 | Raccourci | Effet |
 |---|---|
@@ -186,7 +206,7 @@ Toutes se lancent dans PowerShell, **depuis le dossier du projet**. Le script `s
 
 Si PowerShell refuse d'exécuter le script (« l'exécution de scripts est désactivée »), préfixe la commande, par exemple : `powershell -ExecutionPolicy Bypass -File scripts\bot.ps1 status`. Pour l'autoriser une fois pour toutes pour ton compte : `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
-Première mise en service du panneau et retour en arrière : [docs/mise-en-service.md](docs/mise-en-service.md).
+Mise en service de l'interrupteur et retour en arrière : [docs/mise-en-service.md](docs/mise-en-service.md).
 
 ### Équivalents sans le script
 
@@ -236,6 +256,8 @@ Fichiers utiles : `logs\bot.log` (tourne sur 5 fichiers de 2 Mo), `data\state.js
 | Lancer une playlist | **UI Automation** : barre latérale ▸ page de la playlist ▸ bouton Play / Shuffle | 🟡 idem |
 
 **Pourquoi pas mieux ?** L'appli Apple Music pour Windows n'a aucune API. iTunes COM ne voit plus la bibliothèque musicale depuis l'installation d'Apple Music. Les liens `music://` ouvrent le catalogue en ligne, pas ta bibliothèque. Enfin, la base `Library.musicdb` est chiffrée.
+
+**Interrupteur.** Le programme tourne toujours : il sert le panneau et parle à Apple Music (`bot/core.py`). La connexion à Discord est à part (`bot/power.py`). discord.py ne sait pas bien rouvrir un client fermé : chaque activation, et chaque nouvel essai, part donc d'un client neuf, une fois l'ancien fermé. Il n'y en a jamais deux en ligne.
 
 **Ordre des demandes.** Le bot tient sa propre file et ne pousse **qu'une demande à la fois** en « Play Next », juste après le morceau en cours. Quand elle démarre (détectée via SMTC), il pousse la suivante. Si elle disparaît, par exemple après un `/playlist`, il la repousse (3 essais, puis il prévient les DJ). On évite « Add to Queue », dont la position varie selon l'état de la file d'Apple Music (parfois après tout l'AutoPlay).
 
@@ -293,7 +315,9 @@ Le panneau, rubrique **Régie**, montre l'état de Discord, d'Apple Music et du 
 | Symptôme | Piste |
 |---|---|
 | Le panneau ne s'ouvre pas | Le bot tourne-t-il ? `.\scripts\bot.ps1 status`. `PANEL` vaut-il `false` dans `.env` ? Le log dit « port 8790 indisponible » : un autre programme l'occupe, choisis un autre `PANEL_PORT`, puis `restart` |
-| Le panneau affiche « Hors ligne » | Le bot est arrêté ou redémarre. La page se reconnecte toute seule |
+| Le panneau dit que le programme ne répond plus | Il est arrêté ou redémarre. L'icône du Bureau le relance ; la page se reconnecte toute seule |
+| « Bot en attente » dans le panneau | Discord est injoignable, ou le token est refusé : le bandeau donne la raison. Le bot réessaie seul |
+| Les commandes ne répondent pas, le bot est gris dans Discord | Il est peut-être désactivé : regarde l'interrupteur du panneau, ou `.\scripts\bot.ps1 status` |
 | « Le pilotage d'Apple Music n'a pas pu démarrer » | Le bot réessaie à chaque action. Si ça dure : `.\scripts\bot.ps1 restart`, puis `logs` |
 | « Fenêtre Apple Music … sur un autre bureau virtuel » | Épingle-la sur tous les bureaux (étape 5) |
 | `/now` : « Rien ne joue » | Apple Music doit être ouvert et avoir joué au moins un morceau depuis son lancement |
