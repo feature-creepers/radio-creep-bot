@@ -11,7 +11,7 @@
 #   console    lance le bot dans cette console (arrête d'abord la tâche ; Ctrl+C pour quitter)
 #   install    installe le lancement automatique à l'ouverture de session
 #   uninstall  supprime le lancement automatique
-#   panel      ouvre le panneau de contrôle (le bot doit tourner)
+#   panel      ouvre le panneau de contrôle (démarre le programme s'il est arrêté)
 #   raccourci  crée l'icône « Radio Creep » sur le Bureau, pour ouvrir le panneau
 #   demo       panneau de démonstration : fausse radio, sans Discord ni Apple Music
 #   test       lance les tests (sans toucher à la radio)
@@ -60,6 +60,10 @@ function Show-Status {
     if ($procs.Count -eq 0) { Write-Host 'Processus du bot : aucun' -ForegroundColor Yellow }
     elseif ($procs.Count -gt 1) { Write-Host "Processus du bot : $($procs.Count) copies ! (annonces en double) → .\scripts\bot.ps1 restart" -ForegroundColor Red }
     else { Write-Host "Processus du bot : en cours (PID $($procs[0].ProcessId), depuis $($procs[0].CreationDate))" -ForegroundColor Green }
+    $state = Join-Path $Root 'data\state.json'
+    if ($procs.Count -gt 0 -and (Test-Path $state) -and (Select-String -Path $state -Pattern '^  "bot_enabled": false' -Quiet)) {
+        Write-Host "Interrupteur : bot désactivé depuis le panneau (hors ligne sur Discord)" -ForegroundColor Yellow
+    }
     if (Test-Path $Log) { Write-Host "`n--- derniers logs ---"; Get-Content $Log -Tail 10 -Encoding UTF8 }
 }
 

@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from bot.applemusic_ui import UIError
-from bot.panel.backend import BadRequest, Busy, operation_key
+from bot.panel.backend import NEEDS_BOT, BadRequest, Busy, operation_key
 from bot.panel.server import STATIC
 
 from .helpers import DemoCase, PanelCase, until
@@ -214,6 +214,11 @@ class HealthSound(DemoCase):
 
 
 class PageAndServerAgree(DemoCase):
+    async def test_page_greys_what_the_server_refuses(self):
+        js = (STATIC / "app.js").read_text("utf-8")
+        listed = re.search(r"const NEEDS_BOT = new Set\(\[(.*?)\]\)", js).group(1)
+        self.assertEqual(set(re.findall(r'"(\w+)"', listed)), set(NEEDS_BOT))
+
     async def test_every_button_has_an_action(self):
         js = (STATIC / "app.js").read_text(encoding="utf-8")
         html = (STATIC / "index.html").read_text(encoding="utf-8")

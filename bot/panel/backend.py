@@ -20,11 +20,13 @@ from ..favorites import track_key
 from ..journal import RECENT, redact
 from ..jukebox import Request, RequestError
 from ..library import Track
+from ..power import OFF, ON, RETRY, STARTING, STOPPING, PowerError
 from ..smtc import NowPlaying
 from .artwork import ArtCache, image_type, remote_artwork
 
 if TYPE_CHECKING:
     from ..client import RadioBot
+    from ..power import Power
 
 log = logging.getLogger(__name__)
 
@@ -46,8 +48,17 @@ UI_LABELS = {
 }
 
 
+# Ce qui passe par Discord ou par la file des demandes : grisé tant que le bot n'est pas en ligne
+# (même liste dans app.js). La lecture, le volume, les playlists et la recherche marchent sans lui.
+NEEDS_BOT = {"request", "accept", "done", "reject", "remove", "stream_start", "stream_stop"}
+
+
 class ActionError(Exception):
-    """L'action a échoué ; le message est affiché tel quel."""
+    """L'action a échoué ; le message est affiché tel quel. `data` part avec la réponse."""
+
+    def __init__(self, text: str, data: Any = None):
+        super().__init__(text)
+        self.data = data
 
 
 class BadRequest(Exception):
@@ -89,8 +100,11 @@ def operation_key(action: str, p: dict) -> str:
 class Backend:
     demo = False
 
-    def __init__(self, bot: RadioBot):
+    def __init__(self, bot: RadioBot, power: Power | None = None):
         self.bot = bot
+        self.power = power
+        if power is not None:
+            power.on_swap = lambda new: setattr(self, "bot", new)
         self.art = ArtCache()
         self.ops: deque[dict] = deque(maxlen=12)
         self._running: dict[str, dict] = {}
@@ -124,6 +138,7 @@ class Backend:
             "stream_stop": (lambda p: "Arrêt de la diffusion", self.stream_stop),
             "apple_queue": (lambda p: "Lecture de la file Apple Music", self.apple_queue),
             "reload": (lambda p: "Rechargement", self.reload),
+            "power": (lambda p: "Activation du bot" if p.get("on") else "Désactivation du bot", self.switch),
         }
 
     # ------------------------------------------------------------ exécution
@@ -150,6 +165,11 @@ class Backend:
     async def _execute(self, op: dict, fn: Callable[[dict], Awaitable[Any]], params: dict) -> dict:
         data = None
         try:
+            if op["key"].partition(":")[0] in NEEDS_BOT and self._phase() != ON:
+                raise ActionError(
+                    "Le bot n'est pas encore connecté à Discord." if self._power()["enabled"]
+                    else "Le bot est désactivé : réactive-le d'abord."
+                )
             res = await fn(params)
             op["message"], data = res if isinstance(res, tuple) else (res, None)
             op["status"] = "ok"
@@ -157,8 +177,9 @@ class Backend:
             op["status"], op["message"] = "error", "demande invalide"
             self.ops.remove(op)
             raise
-        except (ActionError, RequestError, UIError) as e:
+        except (ActionError, PowerError, RequestError, UIError) as e:
             op["status"], op["message"] = "error", redact(str(e))
+            data = getattr(e, "data", None)
         except asyncio.TimeoutError:
             op["status"], op["message"] = "error", "Apple Music n'a pas répondu à temps."
         except Exception as e:
@@ -178,6 +199,32 @@ class Backend:
         guild, owner = self.bot.guild, self.bot.config.owner_id
         m = guild.get_member(owner) if guild and owner else None
         return m.display_name if m else "la régie"
+
+    # ------------------------------------------------------------ interrupteur
+    def _power(self) -> dict:
+        if self.power is None:
+            return {"enabled": True, "phase": ON, "problem": "", "retry_in": None}
+        return self.power.status()
+
+    def _phase(self) -> str:
+        return self._power()["phase"]
+
+    async def switch(self, p: dict) -> str:
+        """Active ou désactive le bot. S'il y a des auditeurs, la page doit avoir demandé confirmation."""
+        if self.power is None:
+            raise ActionError("L'interrupteur n'est pas disponible ici.")
+        if "on" not in p:
+            raise BadRequest("on invalide")
+        on, confirmed = _bool(p, "on"), _bool(p, "confirmed")
+        if on:
+            await self.power.enable()
+            return "Bot activé." + (" La diffusion reprend." if self.bot.stream_target() else "")
+        listeners = self._safe(self._listeners, None) or 0
+        if listeners and not confirmed:
+            many = "s" if listeners > 1 else ""
+            raise ActionError(f"{listeners} auditeur{many} dans le salon : confirme d'abord.", {"confirm": listeners})
+        await self.power.disable()
+        return "Bot désactivé. Apple Music continue."
 
     # ------------------------------------------------------------ lecture
     def _note(self, np: NowPlaying | None) -> None:
@@ -563,6 +610,15 @@ class Backend:
         }
 
     def _health_discord(self) -> dict:
+        power = self._power()
+        if power["phase"] == OFF:
+            return _h("off", "bot désactivé", "Il est hors ligne sur Discord. L'interrupteur est en haut de la page.")
+        if power["phase"] == STOPPING:
+            return _h("off", "désactivation en cours")
+        if power["phase"] == STARTING:
+            return _h("warn", "connexion en cours")
+        if power["phase"] == RETRY:
+            return _h("bad", "pas connecté", f"{power['problem']} Le bot réessaie tout seul.")
         if not self.bot.is_ready():
             return _h("bad", "déconnecté", "Le bot essaie de se reconnecter tout seul.")
         if self.bot.guild is None:
@@ -591,6 +647,11 @@ class Backend:
         return _h("ok", "ouverte")
 
     def _health_sound(self, stream: dict, np: NowPlaying | None, listeners: int | None) -> dict:
+        phase = self._phase()
+        if phase in (OFF, STOPPING):
+            return _h("off", "le bot ne diffuse pas", "Il reprendra dans le même salon une fois réactivé.")
+        if phase != ON:
+            return _h("warn", "en attente de Discord")
         if stream["active"]:
             if not stream["connected"]:
                 return _h("bad", "connexion au salon en cours", stream["error"])
@@ -644,6 +705,7 @@ class Backend:
         favs = self._favorites()
         return {
             "demo": self.demo,
+            "power": self._power(),
             "now": safe(self._now, None),
             "volume": bot.volume_known,
             "mode": bot.request_mode,

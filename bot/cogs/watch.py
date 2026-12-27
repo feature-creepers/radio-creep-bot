@@ -33,6 +33,8 @@ class Watch(commands.Cog):
 
     def cog_unload(self) -> None:
         self.periodic.cancel()
+        if self._pending is not None:
+            self._pending.cancel()
 
     def radio_problem(self) -> str:
         """Vide si la radio diffuse normalement, sinon la raison."""

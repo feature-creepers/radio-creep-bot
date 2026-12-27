@@ -255,7 +255,7 @@ class Bot(DemoCase):
         with self.assertRaises(UIError):
             await self.bot.ui_call(boom, idle_wait=0)
         self.assertFalse(self.bot.ui_last[0])
-        self.assertFalse(self.bot._ui_lock.locked())
+        self.assertFalse(self.bot.core.ui_lock.locked())
 
     async def test_removed_while_being_added(self):
         """Retirée pendant ses ~10 s d'ajout : elle ne doit pas revenir, et sera sautée."""

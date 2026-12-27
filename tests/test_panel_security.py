@@ -7,10 +7,12 @@ import logging
 import re
 import socket
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from aiohttp import ClientSession, CookieJar
 
+from bot.__main__ import start_panel
 from bot.panel import server
 from bot.panel.artwork import image_type, remote_artwork
 from bot.panel.server import FILES, HEADER, STATIC, PanelServer
@@ -256,8 +258,7 @@ class Failures(PanelCase):
 
     async def test_broken_panel_does_not_stop_the_bot(self):
         with mock.patch.object(server, "PanelServer", side_effect=RuntimeError("cassé")):
-            await self.bot._start_panel()
-        self.assertIsNone(self.bot.panel)
+            self.assertIsNone(start_panel(SimpleNamespace(bot=self.bot), self.bot.config))
         with mock.patch.object(PanelServer, "start", side_effect=RuntimeError("cassé")):
             second = PanelServer(self.bot, free_port(), self.backend)
             second.launch()
@@ -266,8 +267,7 @@ class Failures(PanelCase):
 
     async def test_disabled_by_config(self):
         object.__setattr__(self.bot.config, "panel", False)
-        await self.bot._start_panel()
-        self.assertIsNone(self.bot.panel)
+        self.assertIsNone(start_panel(SimpleNamespace(bot=self.bot), self.bot.config))
 
 
 if __name__ == "__main__":

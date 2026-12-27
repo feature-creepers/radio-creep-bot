@@ -4,19 +4,19 @@ import asyncio
 import ctypes
 import logging
 import time
-from typing import Any
+from typing import Any, Callable
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from .applemusic_ui import AppleMusicUI, PlaylistInfo, UIError
-from .catalog import Catalog
-from .favorites import Favorites, track_key
-from .config import DATA_DIR, Config
-from .jukebox import MAX_PUSH_ATTEMPTS, Jukebox, Request
-from .library import Library, Track
-from .smtc import AppleMusicMedia, NowPlaying
+from .applemusic_ui import UIError
+from .config import Config
+from .core import Core, shared
+from .favorites import track_key
+from .jukebox import MAX_PUSH_ATTEMPTS, Request
+from .library import Track
+from .smtc import NowPlaying
 from .state import JsonStore
 from .station import AutoStation
 from .voice import VoiceStreamer
@@ -27,6 +27,11 @@ POLL_SECONDS = 2.0
 UI_TIMEOUT = 45.0  # une opération d'interface ne doit jamais bloquer le bot indéfiniment
 STREAM_RETRY = 15.0
 HISTORY_SIZE = 40
+LEAVE_TIMEOUT = 12.0  # quitter le salon, puis Discord : chacun borné, même réseau coupé
+
+
+class StartError(Exception):
+    """Discord répond, mais le bot ne peut pas démarrer ; le message dit quoi faire."""
 
 
 class NotDJ(app_commands.CheckFailure):
@@ -46,51 +51,53 @@ def seconds_since_last_input() -> float:
 
 
 class RadioBot(commands.Bot):
-    def __init__(self, config: Config, store: JsonStore | None = None):
+    """Une connexion à Discord, qui ne sert qu'une fois (voir power.py). Hors ligne, le même objet
+    sert au panneau : il suit le morceau en cours et pilote Apple Music, sans rien faire d'autre."""
+
+    # gardés d'une connexion à l'autre
+    store, media, ui, library, catalog, jukebox, favorites = (shared() for _ in range(7))
+    playlists, now, now_at, announced, started_at, request_mode = (shared() for _ in range(6))
+    notif_messages, pushing, ui_busy, ui_last, volume_known = (shared() for _ in range(5))
+
+    def __init__(self, config: Config, store: JsonStore | None = None, core: Core | None = None):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.voice_states = True  # qui est dans le salon -radio
         intents.members = True  # (privilégié) pour connaître les membres du vocal dès le démarrage
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, help_command=None)
         self.config = config
-        self.store = store or JsonStore(DATA_DIR / "state.json")
-        self.media = AppleMusicMedia()
-        self.ui = AppleMusicUI()
-        self.library = Library(config.library_xml, config.library_dirs, DATA_DIR / "library_cache.json")
-        self.catalog = Catalog(config.catalog_country, config.catalog)
+        self.core = core or Core(config, store)
         self.streamer = VoiceStreamer(self, config.stream_device, config.stream_bitrate)
         self._stream_started = False
-        self.jukebox = Jukebox(self.store, config.max_pending_per_user, config.max_queue)
-        self.favorites = Favorites(self.store)
+        self._stream_task: asyncio.Task | None = None
+        self._retired = False
         self.station = AutoStation(self)
-        self.playlists: list[PlaylistInfo] = []
-        self.now: NowPlaying | None = None
-        self.now_at = 0.0  # horloge (monotonic) de la dernière lecture réussie de `now`
-        self.started_at = time.time()
-        self.request_mode: str = self.store.get("request_mode") or config.request_mode
-        # demande → messages de notification DJ (pour les mettre à jour partout)
-        self.notif_messages: dict[int, list[discord.Message]] = {}
         self._poll_task: asyncio.Task | None = None
-        self._pump_lock = asyncio.Lock()
-        self.pushing: Request | None = None  # demande en cours d'insertion dans Apple Music
-        self._ui_lock = asyncio.Lock()
-        self.ui_busy: tuple[str, float] | None = None  # (opération, début) dans l'appli
-        self.ui_last: tuple[bool, str, float] | None = None  # (réussie, message, date) de la dernière
-        self.volume_known: int | None = None  # dernier volume lu ou réglé (le lire ouvre un popup)
-        self.panel: Any = None
+        self.when_ready: Callable[[], None] = lambda: None  # prévient l'interrupteur (power.py)
 
     # ------------------------------------------------------------ démarrage
+    async def idle(self) -> None:
+        """Prêt à servir le panneau, sans connexion à Discord. `start()` peut suivre, une seule fois."""
+        from .cogs import favorites, radio
+
+        await self.__aenter__()  # discord.py prépare sa boucle ; rien ne part sur le réseau
+        await self.add_cog(radio.Radio(self))  # la recherche et les favoris du panneau passent par eux
+        await self.add_cog(favorites.Favoris(self))
+        self._poll_task = asyncio.create_task(self._poll_loop())
+
+    def take_over(self, old: RadioBot) -> None:
+        """Ce que la station automatique savait (le reste est dans Core)."""
+        for name in ("last_seed", "last_launch", "dj_paused_at"):
+            setattr(self.station, name, getattr(old.station, name))
+
     async def setup_hook(self) -> None:
-        from .cogs import announcer, dj, favorites, radio, watch
+        from .cogs import announcer, dj, favorites, watch
         from .views import RequestButton
 
-        await self.ui.prepare()  # avant tout le reste, voir sa note
         self.add_dynamic_items(RequestButton, favorites.FavButton)
-        await self.add_cog(radio.Radio(self))
         await self.add_cog(dj.DJ(self))
         await self.add_cog(announcer.Announcer(self))
         await self.add_cog(watch.Watch(self))
-        await self.add_cog(favorites.Favoris(self))
         try:
             self.ui.clear_noactivate()  # au cas où un arrêt brutal l'aurait laissé
         except Exception:
@@ -108,36 +115,30 @@ class RadioBot(commands.Bot):
                 "« applications.commands ». Ré-invite-le avec l'URL du README (étape 2), sans le retirer "
                 "du serveur, puis relance. Diagnostic : python -m bot.discordcheck"
             )
-            log.critical(msg)
-            raise SystemExit(msg)
+            raise StartError(msg)
         log.info("%d commandes slash synchronisées sur le serveur", len(synced))
 
-        asyncio.create_task(self.reload_library())
-        asyncio.create_task(self.refresh_playlists())
-        self._poll_task = asyncio.create_task(self._poll_loop())
-        await self._start_panel()
-
-    async def _start_panel(self) -> None:
-        """Panneau de contrôle local. Quoi qu'il lui arrive, la radio continue."""
-        if not self.config.panel:
-            log.info("panneau de contrôle désactivé (PANEL=false)")
+    async def retire(self) -> None:
+        """Quitte le salon vocal, puis Discord, pour de bon. Ce qui est en cours dans Apple Music va
+        au bout. Ne lève rien, et ne reste jamais bloqué même si le réseau est coupé."""
+        if self._retired:
             return
-        try:
-            from .panel.server import PanelServer
-
-            self.panel = PanelServer(self, self.config.panel_port)
-            self.panel.launch()
-        except Exception:
-            log.exception("panneau de contrôle indisponible, le bot continue sans lui")
-
-    async def close(self) -> None:
-        if self.panel is not None:
+        self._retired = True
+        for task in (self._stream_task, self._poll_task):
+            if task is not None:
+                task.cancel()
+        for what, step in (("salon vocal", self.streamer.stop), ("Discord", self.close)):
             try:
-                await self.panel.stop()
+                await asyncio.wait_for(step(), LEAVE_TIMEOUT)
+            except Exception as e:
+                log.warning("départ du bot (%s) : %s", what, e or type(e).__name__)
+        ws: Any = self.ws
+        if ws is not None and ws.open:  # fermeture polie sans réponse : on coupe net
+            try:
+                await asyncio.wait_for(ws.close(), 3)
             except Exception:
-                log.debug("arrêt du panneau", exc_info=True)
-        await self.catalog.close()
-        await super().close()
+                log.debug("coupure de la connexion", exc_info=True)
+            await self.http.close()
 
     def get_track(self, track_id: str):
         """Morceau choisi dans un menu ou l'autocomplétion : fichier local, bibliothèque ou catalogue."""
@@ -145,11 +146,12 @@ class RadioBot(commands.Bot):
 
     async def on_ready(self) -> None:
         log.info("connecté en tant que %s (%s)", self.user, self.user.id if self.user else "?")
+        self.when_ready()
         if not self._stream_started:
             self._stream_started = True
             target = self.stream_target()
             if target:
-                asyncio.create_task(self._start_stream(target))
+                self._stream_task = asyncio.create_task(self._start_stream(target))
 
     def stream_target(self) -> int | None:
         """Salon où le bot diffuse : choix de /diffusion (mémorisé), sinon STREAM_CHANNEL_ID."""
@@ -176,6 +178,8 @@ class RadioBot(commands.Bot):
 
     async def alert_owner(self, text: str) -> None:
         """MP au propriétaire (OWNER_ID)."""
+        if not self.is_ready():
+            return
         if not self.config.owner_id:
             log.warning("alerte sans destinataire (OWNER_ID) : %s", text)
             return
@@ -191,6 +195,8 @@ class RadioBot(commands.Bot):
         return self.get_guild(self.config.guild_id)
 
     def text_channel(self) -> discord.TextChannel | None:
+        if not self.is_ready():
+            return None  # bot désactivé pendant une opération : plus aucun message
         ch = self.get_channel(self.config.text_channel_id)
         return ch if isinstance(ch, discord.TextChannel) else None
 
@@ -226,7 +232,7 @@ class RadioBot(commands.Bot):
         (clavier/souris) depuis UI_IDLE_SECONDS, au plus `idle_wait` secondes (None = sans limite)."""
         await self.wait_user_idle(idle_wait)
         # Une opération à la fois, chacune avec ses 45 s : attendre son tour ne compte pas.
-        async with self._ui_lock:
+        async with self.core.ui_lock:
             self.ui_busy = (fn.__name__, time.time())
             problem = ""
             try:
@@ -276,14 +282,20 @@ class RadioBot(commands.Bot):
             return str(e)
 
     async def _poll_loop(self) -> None:
-        await self.wait_until_ready()
+        first = True  # premier passage en ligne : le morceau en cours compte comme nouveau
         while not self.is_closed():
             try:
                 np = await self.media.now_playing()
                 prev = self.now
                 self.now, self.now_at = np, time.monotonic()
+                if not self.is_ready():
+                    if np is not None and prev is not None and np.key != prev.key:
+                        self._note_offline(np)
+                    await asyncio.sleep(POLL_SECONDS)
+                    continue
                 self.station.observe(np)
-                if np is not None and (prev is None or np.key != prev.key):
+                if np is not None and (first or prev is None or np.key != prev.key):
+                    first = False
                     log.info("à l'antenne : %s — %s", np.title, np.artist)
                     self.store.set("last_track", [np.title, np.artist])
                     req = await self._on_new_track(np)
@@ -294,6 +306,21 @@ class RadioBot(commands.Bot):
             except Exception:
                 log.exception("lecture SMTC")
             await asyncio.sleep(POLL_SECONDS)
+
+    def _note_offline(self, np: NowPlaying) -> None:
+        """Un morceau démarre pendant que le bot est hors ligne : on note, on n'agit pas. Une demande
+        déjà dans Apple Music qui passe maintenant ne doit pas repasser au retour."""
+        self.store.set("last_track", [np.title, np.artist])
+        skipped = self.jukebox.match_skip(np.title, np.artist)
+        if skipped is not None:
+            skipped.skip_if_played = False  # retirée, mais personne ne la saute : elle est passée
+            self.jukebox.save()
+        req = self.jukebox.match_playing(np.title, np.artist)
+        if req is not None and req.status == "queued":
+            self.jukebox.set_status(req, "played")
+        else:
+            req = None
+        self._remember_track(np, req)
 
     def _remember_track(self, np: NowPlaying, req: Request | None) -> None:
         """Derniers titres passés (panneau de contrôle), du plus ancien au plus récent."""
@@ -390,7 +417,9 @@ class RadioBot(commands.Bot):
         """Pousse la prochaine demande acceptée dans Apple Music (« Play Next »), une seule à la
         fois et sans attendre : un délai laisserait passer un autre morceau avant elle.
         `caller` : demande dont l'appelant annonce lui-même le résultat."""
-        async with self._pump_lock:
+        async with self.core.pump_lock:
+            if not self.is_ready():
+                return  # bot désactivé : les demandes attendent son retour
             if self.jukebox.in_flight() is not None:
                 return
             req = self.jukebox.next_approved()
@@ -469,6 +498,8 @@ class RadioBot(commands.Bot):
     async def notify_djs(self, req: Request, failure: str = "") -> None:
         from .views import request_embed, request_view
 
+        if not self.is_ready():
+            return
         embed = request_embed(self, req, failure)
         view = request_view(self, req)
         targets: list[discord.abc.Messageable] = []
@@ -496,10 +527,13 @@ class RadioBot(commands.Bot):
     async def refresh_notifications(self, req: Request, footer: str) -> None:
         from .views import request_embed
 
+        if not self.is_ready():
+            return
         embed = request_embed(self, req, footer=footer)
         for m in self.notif_messages.pop(req.id, []):
             try:
-                await m.edit(embed=embed, view=None)
+                # par son identifiant : le message a pu être envoyé par une connexion précédente
+                await self.get_partial_messageable(m.channel.id).get_partial_message(m.id).edit(embed=embed, view=None)
             except discord.HTTPException:
                 pass
 

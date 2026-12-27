@@ -27,6 +27,11 @@ class Announcer(commands.Cog):
         self._pinned_done = False
         self._last_announce = 0.0
         self._pending: asyncio.Task | None = None
+        self._first = True
+
+    def cog_unload(self) -> None:
+        if self._pending is not None:
+            self._pending.cancel()
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
@@ -66,6 +71,9 @@ class Announcer(commands.Cog):
     @commands.Cog.listener()
     async def on_track_change(self, np: NowPlaying, req) -> None:
         await self._set_presence(np)
+        back, self._first = self._first, False
+        if back and np.key == self.bot.announced:
+            return  # bot réactivé pendant le même morceau : déjà annoncé
         # Regroupe les changements rapprochés : on n'annonce que le titre qui « reste »
         if self._pending and not self._pending.done():
             self._pending.cancel()
@@ -103,6 +111,7 @@ class Announcer(commands.Cog):
                     await ch.get_partial_message(prev).delete()
                 except discord.HTTPException:
                     pass
+        self.bot.announced = cur.key
         self.bot.store.set("last_announce_id", msg.id)
 
     async def _set_presence(self, np: NowPlaying) -> None:

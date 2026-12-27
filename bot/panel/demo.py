@@ -1,9 +1,12 @@
 """Démo du panneau : une fausse radio, sans Discord ni Apple Music.
 
     python -m bot.panel.demo                  # ouvre la démo dans une fenêtre
-    python -m bot.panel.demo --panne apple    # montre un problème : discord, apple ou son
+    python -m bot.panel.demo --panne apple    # montre un problème : discord, apple, son ou retour
 
-Le vrai code du bot tourne (file des demandes, modes, favoris, station, panneau). Seuls sont
+« discord » : Discord ne répond jamais. « retour » : il refuse les deux premières tentatives à chaque
+activation, puis accepte.
+
+Le vrai code du bot tourne (interrupteur, file des demandes, modes, favoris, station, panneau). Seuls sont
 faux : Discord, Apple Music (avec ses lenteurs), le son, les fichiers et le catalogue. Rien n'est
 lu dans .env, rien n'est écrit sur le disque. Le morceau « Capricieux » échoue toujours."""
 from __future__ import annotations
@@ -22,8 +25,10 @@ from types import SimpleNamespace
 from ..applemusic_ui import PlaylistInfo, QueueEntry, UIError
 from ..client import RadioBot
 from ..config import Config
+from ..core import Core
 from ..journal import RECENT
 from ..library import Track
+from ..power import Power
 from ..smtc import NowPlaying
 from ..state import JsonStore
 from ..textutil import norm
@@ -247,7 +252,7 @@ class FakeStreamer:
 
     def __init__(self, player: FakePlayer, silent: bool, down: bool = False):
         self.player, self.silent, self.down = player, silent, down
-        self.channel_id: int | None = 10
+        self.channel_id: int | None = None
         self.last_error = ""
         self.source = self
         self.latency = 0.041
@@ -289,24 +294,31 @@ class FakeStreamer:
 class DemoBot(RadioBot):
     """Le vrai bot, débranché : jamais connecté à Discord, jamais relié à Apple Music."""
 
-    def __init__(self, speed: float = 1.0, fault: str = ""):
+    def __init__(self, speed: float = 1.0, fault: str = "", core: Core | None = None):
         config = Config(
             token="", guild_id=0, voice_channel_id=10, text_channel_id=0, dj_role_id=0, owner_id=OWNER,
             radio_account_id=None, dj_channel_id=None, request_mode="approve", max_pending_per_user=9,
             max_queue=25, show_apple_queue=False, announce_delete_previous=False, ui_idle_seconds=0,
-            library_xml=None, library_dirs=(),
+            library_xml=None, library_dirs=(), stream_channel_id=10,
         )
-        super().__init__(config, MemoryStore({}))
-        self.fault = fault
+        super().__init__(config, MemoryStore({}), core)
+        self.speed, self.fault = speed, fault
+        self.online = False  # le faux Discord
+        self.room = SimpleNamespace(
+            id=10, name="🎶 -radio", mention="#-radio", guild=SimpleNamespace(get_member=lambda _id: None)
+        )
+        if core is None:
+            self._furnish(speed, fault)
+        self.streamer = FakeStreamer(self.media, silent=fault == "son", down=fault == "discord")  # type: ignore[assignment]
+
+    def _furnish(self, speed: float, fault: str) -> None:
+        """Le décor, posé une seule fois : il survit aux bascules de l'interrupteur."""
         songs = [Track(f"demo{i}", t, a, al, d, path=f"demo:{al}") for i, (t, a, al, d) in enumerate(SONGS)]
         self.library.index(songs, "démo")
         self.library.load = lambda: time.sleep(1.0 * speed)  # type: ignore[method-assign]
         player = FakePlayer([s for s in songs if s.title != "Capricieux"], speed, broken=fault == "apple")
-        self.media = self.ui = player  # type: ignore[assignment]
-        self.streamer = FakeStreamer(player, silent=fault == "son", down=fault == "discord")  # type: ignore[assignment]
-        self.room = SimpleNamespace(
-            id=10, name="🎶 -radio", mention="#-radio", guild=SimpleNamespace(get_member=lambda _id: None)
-        )
+        self.media = self.ui = player
+        self.core.refusals = 0  # type: ignore[attr-defined]  # tentatives ratées depuis le dernier succès
 
         async def no_link(text: str, timeout: float = 3.0):
             return None
@@ -338,27 +350,32 @@ class DemoBot(RadioBot):
         for i in (15, 4, 7, 0):
             self.favorites.add(OWNER, songs[i].title, songs[i].artist, songs[i].album)
 
-    async def setup_hook(self) -> None:
-        from ..cogs import favorites, radio
-
-        await self.add_cog(radio.Radio(self))
-        await self.add_cog(favorites.Favoris(self))
-        asyncio.create_task(self.refresh_playlists())
-        self._poll_task = asyncio.create_task(self._poll_loop())
-
     # --- Discord, en faux
+    async def start(self, token: str, *, reconnect: bool = True) -> None:
+        await asyncio.sleep(2.0 * self.speed)
+        if self.fault == "discord" or self.fault == "retour" and self.core.refusals < 2:  # type: ignore[attr-defined]
+            self.core.refusals += 1  # type: ignore[attr-defined]
+            raise OSError("(démo) réseau coupé")
+        self.core.refusals = 0  # type: ignore[attr-defined]
+        await self.go_online()
+        while not self.is_closed():
+            await asyncio.sleep(0.05)
+
+    async def go_online(self) -> None:
+        self.online = True
+        await self.on_ready()
+
+    async def close(self) -> None:
+        self.online = False
+        await asyncio.sleep(0.5 * self.speed)
+        await super().close()
+
     @property
     def latency(self) -> float:
         return 0.043
 
     def is_ready(self) -> bool:
-        return self.fault != "discord"
-
-    def is_closed(self) -> bool:
-        return False
-
-    async def wait_until_ready(self) -> None:
-        return None
+        return self.online
 
     @property
     def guild(self):
@@ -367,7 +384,7 @@ class DemoBot(RadioBot):
         )
 
     def voice_channel(self):
-        return None if self.fault == "discord" else self.room
+        return self.room if self.online else None
 
     def text_channel(self):
         return None
@@ -376,7 +393,7 @@ class DemoBot(RadioBot):
         return self.room
 
     def listeners(self) -> list:
-        return [None] * 7
+        return [None] * 7 if self.online and self.streamer.active else []
 
     async def notify_djs(self, req, failure: str = "") -> None:
         log.info("(démo) message aux DJ pour la demande #%d", req.id)
@@ -388,8 +405,8 @@ class DemoBot(RadioBot):
 class DemoBackend(Backend):
     demo = True
 
-    def __init__(self, bot: DemoBot):
-        super().__init__(bot)
+    def __init__(self, bot: DemoBot, power: Power | None = None):
+        super().__init__(bot, power)
         self.art.reader = lambda track: cover_png(track.album, 96)
 
     def window_state(self) -> str:
@@ -397,11 +414,12 @@ class DemoBackend(Backend):
 
 
 async def serve(port: int = DEMO_PORT, speed: float = 1.0, fault: str = "", window: bool = True) -> None:
-    bot = DemoBot(speed, fault)
-    async with bot:
-        await bot.setup_hook()
-        panel = PanelServer(bot, port, DemoBackend(bot))
+    power = Power(lambda core: DemoBot(speed, fault, core), "", first_retry=max(0.1, 5.0 * speed))
+    bot = power.bot
+    try:
+        panel = PanelServer(bot, port, DemoBackend(bot, power))
         await asyncio.gather(bot.media.thumbnail(), *(panel.backend.art.get(t) for t in bot.library.tracks))
+        await power.open()
         try:
             await panel.start()
         except OSError:
@@ -418,12 +436,14 @@ async def serve(port: int = DEMO_PORT, speed: float = 1.0, fault: str = "", wind
             await asyncio.Event().wait()
         finally:
             await panel.stop()
+    finally:
+        await power.close()
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Démo du panneau : fausse radio, sans Discord ni Apple Music")
     ap.add_argument("--port", type=int, default=DEMO_PORT)
-    ap.add_argument("--panne", choices=("discord", "apple", "son"), default="")
+    ap.add_argument("--panne", choices=("discord", "apple", "son", "retour"), default="")
     ap.add_argument("--vitesse", type=float, default=1.0, help="0.1 = attentes dix fois plus courtes")
     ap.add_argument("--sans-fenetre", action="store_true", help="n'ouvre pas la fenêtre")
     args = ap.parse_args()

@@ -45,15 +45,17 @@ class DemoCase(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self) -> None:
         self.bot = DemoBot(self.speed, self.fault)
-        await self.bot.__aenter__()  # prépare la boucle, sans se connecter
-        await self.bot.setup_hook()
+        await self.bot.idle()
+        if self.fault != "discord":
+            await self.bot.go_online()
+        self.bot.streamer.channel_id = 10
+        self._playlists = asyncio.create_task(self.bot.refresh_playlists())
         self.backend = DemoBackend(self.bot)
         await until(lambda: self.bot.now is not None or self.fault == "apple")
         await until(lambda: self.bot.playlists or self.fault == "apple")
 
     async def asyncTearDown(self) -> None:
-        self.bot._poll_task.cancel()
-        await self.bot.close()
+        await self.bot.retire()
 
     def req(self, title: str):
         return next(r for r in reversed(self.bot.jukebox.requests) if r.title == title)

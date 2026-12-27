@@ -26,11 +26,13 @@
 <header class="bar">
   <p class="brand">Radio Creep</p>
   <p id="lamp" class="lamp">Connexion</p>
+  <button id="power" class="power" type="button" role="switch" aria-checked="false" data-key="power:" data-off><i aria-hidden="true"></i><span id="powertext">Bot</span></button>
   <p id="demo" class="demo" hidden>Démo<span class="more">, fausse radio</span></p>
   <p class="facts"><span id="listeners"></span><time id="clock"></time></p>
   <button id="health" class="health" data-goto="control" aria-label="État de santé, ouvrir la régie"></button>
 </header>
-<p id="offline" class="offline" role="alert" hidden>Le bot ne répond plus. La radio joue peut-être encore ; je réessaie sans arrêt.</p>
+<p id="offline" class="offline" role="alert" hidden>Le programme de la radio ne répond plus. S'il est arrêté, l'icône Radio Creep du Bureau le redémarre ; je réessaie sans arrêt.</p>
+<p id="powernote" class="powernote" role="status" hidden></p>
 
 <main>
   <section class="deck" aria-label="À l'antenne">
@@ -108,6 +110,14 @@
   <section class="panel" data-panel="control" aria-label="Régie"><div id="control"></div></section>
 </main>
 
+<dialog id="ask" class="ask" aria-labelledby="asktitle" aria-describedby="asktext">
+  <h2 id="asktitle">Désactiver le bot ?</h2>
+  <p id="asktext"></p>
+  <div class="choices">
+    <button id="askno" class="btn" type="button" autofocus>Garder le bot activé</button>
+    <button id="askyes" class="btn sure" type="button">Désactiver</button>
+  </div>
+</dialog>
 <div id="toasts" class="toasts" aria-live="polite"></div>
 </body>
 </html>
