@@ -50,6 +50,9 @@ class StreamError(Exception):
 # boucle asyncio, ça bloque ensuite les appels WinRT (pochette SMTC : annonces et /now figés).
 # Tout ce qui touche à PortAudio passe donc par ce thread dédié, y compris l'import.
 _AUDIO = ThreadPoolExecutor(max_workers=1, thread_name_prefix="audio")
+# Le volume du mélangeur Windows passe par COM en mode multithread : thread à part, pour ne
+# gêner ni PortAudio ni WinRT.
+_MIXER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mixer")
 
 
 def _raise_priority() -> None:
@@ -259,8 +262,23 @@ class VoiceStreamer:
         self.channel_id = channel_id
         self.failures = 0
         await self._ensure()
+        await self._keep_full_volume()
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._supervise())
+
+    async def _keep_full_volume(self) -> None:
+        """Remet le volume du bot à 100 dans le mélangeur Windows (voir session_volume)."""
+        from .session_volume import force_full_volume
+
+        try:
+            fixed = await asyncio.get_running_loop().run_in_executor(_MIXER, force_full_volume)
+            if fixed:
+                log.info("mélangeur Windows : %s", ", ".join(fixed))
+            self._mixer_warned = False
+        except Exception:
+            if not getattr(self, "_mixer_warned", False):  # une fois, pas toutes les 15 s
+                log.warning("volume du bot dans le mélangeur Windows non vérifié", exc_info=True)
+                self._mixer_warned = True
 
     async def stop(self) -> None:
         self.channel_id = None
@@ -288,6 +306,7 @@ class VoiceStreamer:
                 log.warning("diffusion : %s (échec %d)", e, self.failures)
                 if self.failures == 3:
                     await self.bot.alert_owner(f"🔇 La diffusion du bot n'arrive pas à reprendre : {e}")
+            await self._keep_full_volume()
 
     async def _ensure(self) -> None:
         async with self._lock:
