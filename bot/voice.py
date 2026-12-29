@@ -29,8 +29,13 @@ FRAME_BYTES = 3840
 SAMPLE_BYTES = 4  # un échantillon stéréo 16 bits
 # Réserve (« jitter buffer ») entre la capture et l'envoi à Discord. Une radio n'a pas besoin
 # de faible latence : on garde une bonne marge pour encaisser les à-coups (bot occupé un
-# instant, envoi qui rattrape son retard) sans trou dans le son.
-TARGET_FRAMES = 6  # 120 ms visés
+# instant, envoi qui rattrape son retard) sans trou dans le son. Sur 13 gels de la capture notés
+# du 2026-11-06 au 2026-12-28, 500 ms en couvrent 10 ; 120 ms n'en couvraient aucun.
+TARGET_FRAMES = 25  # 500 ms visés
+# Tampon de Windows, en amont du bot. Il garde le son pendant un gel, sans ajouter de retard.
+# Par défaut il fait 40 ms : au-delà, le son était perdu (mesuré : 361 ms perdues pour un gel
+# de 150 ms puis un de 300 ms ; aucune perte avec 500 ms).
+CAPTURE_BUFFER = 0.5
 # 2 s : si l'envoi se fige un instant, discord.py rattrape ensuite d'un coup ; on garde donc
 # tout ce qui a été capté pendant le gel (le rattrapage ramène pile à la cible). Au-delà,
 # retour brutal à la cible (cas exceptionnel).
@@ -39,6 +44,10 @@ STALL_WARN = 0.150  # un trou plus long dans la capture ou l'envoi est noté dan
 DRIFT_MARGIN = 2 * FRAME_BYTES  # écart toléré avant de compenser la dérive d'horloge
 STATS_EVERY = 4  # bilan dans les logs tous les 4 passages du superviseur (~1 min)
 SUPERVISE_EVERY = 15.0
+# Réglages Opus de la diffusion. expected_packet_loss doit rester sous 9 % : au-delà (15 % par
+# défaut dans discord.py), Opus passe en mode voix (« hybride ») pour glisser une copie de secours
+# dans les paquets, et la musique est abîmée au-dessus de 1 kHz, quel que soit le débit.
+ENCODER = {"signal_type": "music", "expected_packet_loss": 0.05}
 E2EE_GRACE = 20.0  # chiffrement de bout en bout (DAVE) pas prêt au-delà : on se reconnecte
 
 
@@ -98,14 +107,34 @@ def find_device(name: str) -> tuple[int, str]:
     return found[0][1], found[0][2]
 
 
+def squeeze(chunk: bytes) -> bytes:
+    """Une trame de 20 ms à partir d'un échantillon stéréo de plus ou de moins.
+
+    Le décalage est étalé sur toute la trame (fondu entre le signal et le même décalé d'un
+    échantillon) : couper ou répéter un échantillon d'un coup fait un petit clic."""
+    a = array.array("h", chunk)
+    n = FRAME_BYTES // SAMPLE_BYTES
+    step = len(a) // 2 - n  # +1 : un échantillon de trop, -1 : un de moins
+    out = array.array("h", bytes(FRAME_BYTES))
+    for i in range(n):
+        # position lue : du premier au dernier échantillon reçu
+        num = i * (n - 1 + step)
+        j, frac = divmod(num, n - 1)
+        k = min(j + 1, n - 1 + step)
+        for c in (0, 1):
+            x = a[2 * j + c]
+            out[2 * i + c] = x + round((a[2 * k + c] - x) * frac / (n - 1))
+    return out.tobytes()
+
+
 class LineIn(discord.AudioSource):
     """Source audio PCM lue en continu sur un périphérique d'enregistrement.
 
     L'horloge de la carte son (Voicemeeter) et celle qui cadence l'envoi à Discord ne
     tournent jamais exactement à la même vitesse (mesuré : ~70 millionièmes). Plutôt que de
     couper des morceaux ou d'insérer des silences quand la réserve déborde ou se vide, on
-    retire ou duplique UN échantillon par trame de 20 ms tant que la réserve moyenne
-    s'écarte de sa cible : inaudible, et ça compense jusqu'à 0,1 % de dérive."""
+    consomme UN échantillon de plus ou de moins par trame de 20 ms tant que la réserve moyenne
+    s'écarte de sa cible (voir squeeze) : ça compense jusqu'à 0,1 % de dérive."""
 
     def __init__(self, device: int):
         import sounddevice as sd
@@ -125,7 +154,8 @@ class LineIn(discord.AudioSource):
         self._peak = 0
         self._blocks = 0
         self._stream = sd.RawInputStream(
-            device=device, samplerate=RATE, channels=2, dtype="int16", blocksize=960, callback=self._callback
+            device=device, samplerate=RATE, channels=2, dtype="int16", blocksize=960,
+            latency=CAPTURE_BUFFER, callback=self._callback,
         )
         self._stream.start()
 
@@ -178,21 +208,17 @@ class LineIn(discord.AudioSource):
             target = TARGET_FRAMES * FRAME_BYTES
             if self._avg > target + DRIFT_MARGIN and depth >= FRAME_BYTES + SAMPLE_BYTES:
                 # capture plus rapide que l'envoi : on consomme un échantillon de plus
-                chunk = bytes(self._buf[: FRAME_BYTES + SAMPLE_BYTES])
-                del self._buf[: FRAME_BYTES + SAMPLE_BYTES]
-                mid = (FRAME_BYTES // 2) - (FRAME_BYTES // 2) % SAMPLE_BYTES
+                size = FRAME_BYTES + SAMPLE_BYTES
+            elif self._avg < target - DRIFT_MARGIN:
+                # capture plus lente : on consomme un échantillon de moins
+                size = FRAME_BYTES - SAMPLE_BYTES
+            else:
+                size = FRAME_BYTES
+            out = bytes(self._buf[:size])
+            del self._buf[:size]
+            if size != FRAME_BYTES:
                 self.corrections += 1
-                return chunk[:mid] + chunk[mid + SAMPLE_BYTES :]
-            if self._avg < target - DRIFT_MARGIN:
-                # capture plus lente : on consomme un échantillon de moins et on en duplique un
-                chunk = bytes(self._buf[: FRAME_BYTES - SAMPLE_BYTES])
-                del self._buf[: FRAME_BYTES - SAMPLE_BYTES]
-                mid = (FRAME_BYTES // 2) - (FRAME_BYTES // 2) % SAMPLE_BYTES
-                self.corrections += 1
-                return chunk[:mid] + chunk[mid - SAMPLE_BYTES : mid] + chunk[mid:]
-            out = bytes(self._buf[:FRAME_BYTES])
-            del self._buf[:FRAME_BYTES]
-            return out
+        return out if size == FRAME_BYTES else squeeze(out)
 
     def window_stats(self) -> str:
         """Bilan depuis le dernier appel (réserve en ms), puis remise à zéro de la fenêtre."""
@@ -351,7 +377,7 @@ class VoiceStreamer:
             if not vc.is_playing():
                 device, self.device_label = await in_audio_thread(find_device, self.device_name)
                 self.source = await in_audio_thread(LineIn, device)
-                vc.play(self.source, bitrate=self.bitrate, signal_type="music", after=self._after)
+                vc.play(self.source, bitrate=self.bitrate, after=self._after, **ENCODER)
                 log.info("diffusion : %s → %s (%d kbps)", self.device_label, ch.name, self.bitrate)
             self.last_error = ""
 

@@ -275,7 +275,7 @@ Le son passe par le compte RADIO CREEP connecté dans Chrome. Si ce compte sort 
 
 ### Diffusion par le bot (sans fenêtre Chrome)
 
-Avec `/diffusion démarrer`, le bot rejoint lui-même le salon vocal et y envoie la sortie **Voicemeeter Out B2**, celle que RADIO CREEP utilise comme micro. Le routage audio ne change pas : le bot devient simplement un auditeur de B2, en capture partagée, à 256 kbps (`STREAM_BITRATE`). Il se reconnecte tout seul après une coupure ou un redémarrage du PC, sans clic. Le salon choisi est mémorisé.
+Avec `/diffusion démarrer`, le bot rejoint lui-même le salon vocal et y envoie la sortie **Voicemeeter Out B2**, celle que RADIO CREEP utilise comme micro. Le routage audio ne change pas : le bot devient simplement un auditeur de B2, en capture partagée, au débit fixé par `STREAM_BITRATE` dans `.env` (256 kbps par défaut ; 128 sur le PC de la radio depuis le 5/11/2026, comme le salon, pour les auditeurs qui ont une petite connexion). Le son arrive environ une demi-seconde après Apple Music : cette réserve évite les trous quand le PC se fige un instant. Il se reconnecte tout seul après une coupure ou un redémarrage du PC, sans clic. Le salon choisi est mémorisé.
 
 **Essayer sans couper la radio :**
 1. `/diffusion démarrer salon:` un salon vocal vide (ex. 🦖-trex), puis rejoins-le et écoute. RADIO CREEP continue de diffuser dans `-radio` pendant ce temps.
@@ -286,7 +286,7 @@ Avec `/diffusion démarrer`, le bot rejoint lui-même le salon vocal et y envoie
 2. `/diffusion démarrer`, sans salon : `-radio` par défaut.
 3. Tu peux fermer la fenêtre Chrome. Pour revenir en arrière : `/diffusion arrêter`, puis reconnecte RADIO CREEP.
 
-Le salon `-radio` est à 256 kbps ; les autres salons du serveur à 96 kbps, ce qui suffit pour un essai.
+Le débit du bot ne suit pas celui du salon : si tu changes l'un, change l'autre. Le 29/12/2026, `-radio` est à 128 kbps ; presque tous les autres salons sont à 96, ce qui suffit pour un essai.
 
 ### Modes de demande (`REQUEST_MODE`, ou `/mode` à chaud)
 
