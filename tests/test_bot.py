@@ -1,9 +1,11 @@
 """Corrections du bot : chaque test rejoue une panne vue dans le journal ou trouvée en relisant."""
 from __future__ import annotations
 
+import array
 import asyncio
 import json
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -245,6 +247,98 @@ class VoiceEncryption(unittest.IsolatedAsyncioTestCase):
 
     async def test_with_a_listener(self):
         self.assertGreater(await self.passes({1, 2}, 60), 0)
+
+
+def tone(count: int, start: int = 0, freq: float = 1000.0) -> bytes:
+    """`count` échantillons stéréo d'une note pure (pas de musique protégée dans le dépôt)."""
+    a = array.array("h")
+    for i in range(start, start + count):
+        v = round(12000 * math.sin(2 * math.pi * freq * i / voice.RATE))
+        a.extend((v, -v))
+    return a.tobytes()
+
+
+class Sound(unittest.IsolatedAsyncioTestCase):
+    """Qualité du son diffusé : réglages d'Opus, gels du PC, dérive d'horloge (2026-12-29)."""
+
+    def line_in(self) -> voice.LineIn:
+        """Une source dont la carte son est fausse : le test appelle _callback lui-même."""
+        self.sd = mock.Mock()
+        with mock.patch.dict(sys.modules, sounddevice=self.sd):
+            return voice.LineIn(0)
+
+    async def encoder_options(self) -> dict:
+        """Les réglages d'encodage que la diffusion donne vraiment à discord.py."""
+        ch = mock.Mock(spec=discord.VoiceChannel, id=10)
+        ch.guild = SimpleNamespace(me=SimpleNamespace(id=1))
+        ch.voice_states = {1: None}
+        ch.permissions_for.return_value = SimpleNamespace(connect=True, speak=True)
+        vc = mock.Mock(spec=discord.VoiceClient, channel=ch)
+        vc._connection = SimpleNamespace(dave_protocol_version=0)
+        vc.is_playing.return_value = False
+        st = voice.VoiceStreamer(SimpleNamespace(get_channel=lambda _id: ch), "", 128)
+        st.channel_id, st.voice_client = 10, lambda: vc
+        with mock.patch.object(voice, "find_device", lambda name: (0, "B2")), mock.patch.object(voice, "LineIn"):
+            await st._ensure()
+        options = dict(vc.play.call_args.kwargs)
+        options.pop("after")
+        self.assertEqual(options.pop("bitrate"), 128)
+        return options
+
+    async def test_music_is_never_encoded_as_voice(self):
+        """Avec les réglages par défaut de discord.py, Opus passait en mode voix (« hybride »)."""
+        options = await self.encoder_options()
+        pcm = [tone(960, 960 * i) for i in range(50)]
+        for bitrate in (64, 96, 128, 256, 512):
+            encoder = discord.opus.Encoder(bitrate=bitrate, **options)
+            configs = {encoder.encode(p, 960)[0] >> 3 for p in pcm}
+            self.assertTrue(all(c >= 16 for c in configs), f"{bitrate} kbps : {configs}")  # 16 et plus : mode musique
+
+    def test_a_freeze_makes_no_hole(self):
+        """La capture se fige 480 ms, puis Windows rend d'un coup le son gardé : rien ne manque."""
+        src = self.line_in()
+        self.assertEqual(self.sd.RawInputStream.call_args.kwargs["latency"], 0.5)
+        sent = 0
+
+        def capture(frames: int) -> None:
+            nonlocal sent
+            for _ in range(frames):
+                src._callback(tone(960, sent), 960, None, None)
+                sent += 960
+
+        capture(voice.TARGET_FRAMES)
+        heard = []
+        for i in range(100):
+            if not 30 <= i < 54:
+                capture(1)
+            if i == 54:
+                capture(24)
+            heard.append(src.read())
+        self.assertEqual((src.underruns, src.dropped, src.corrections), (0, 0, 0))
+        self.assertEqual(b"".join(heard), tone(960 * 100))
+
+    def test_clock_drift_does_not_click(self):
+        """Un échantillon de plus ou de moins : la trame suit le signal étiré, sans saut."""
+        for extra in (1, -1):
+            n = 960 + extra
+            out = array.array("h", voice.squeeze(tone(n)))
+            self.assertEqual(len(out), 1920)
+            for i in range(960):
+                want = 12000 * math.sin(2 * math.pi * 1000 * i * (n - 1) / 959 / voice.RATE)
+                self.assertAlmostEqual(out[2 * i], want, delta=30)
+                self.assertAlmostEqual(out[2 * i + 1], -want, delta=30)
+
+    def test_drift_is_absorbed(self):
+        """Réserve trop pleine ou trop vide : une trame garde sa taille et consomme un échantillon de plus ou de moins."""
+        for excess, used in ((10, 961), (-10, 959)):
+            src = self.line_in()
+            src._filling = False
+            src._buf = bytearray(tone(960 * (voice.TARGET_FRAMES + excess)))
+            src._avg = float(len(src._buf))
+            before = len(src._buf)
+            self.assertEqual(len(src.read()), voice.FRAME_BYTES)
+            self.assertEqual(before - len(src._buf), used * voice.SAMPLE_BYTES)
+            self.assertEqual(src.corrections, 1)
 
 
 class Bot(DemoCase):
