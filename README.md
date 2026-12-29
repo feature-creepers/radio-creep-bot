@@ -275,7 +275,7 @@ Le son passe par le compte RADIO CREEP connecté dans Chrome. Si ce compte sort 
 
 ### Diffusion par le bot (sans fenêtre Chrome)
 
-Avec `/diffusion démarrer`, le bot rejoint lui-même le salon vocal et y envoie la sortie **Voicemeeter Out B2**, celle que RADIO CREEP utilise comme micro. Le routage audio ne change pas : le bot devient simplement un auditeur de B2, en capture partagée, au débit fixé par `STREAM_BITRATE` dans `.env` (256 kbps par défaut ; 128 sur le PC de la radio depuis le 5/11/2026, comme le salon, pour les auditeurs qui ont une petite connexion). Le son arrive environ une demi-seconde après Apple Music : cette réserve évite les trous quand le PC se fige un instant. Il se reconnecte tout seul après une coupure ou un redémarrage du PC, sans clic. Le salon choisi est mémorisé.
+Avec `/diffusion démarrer`, le bot rejoint lui-même le salon vocal et y envoie la sortie **Voicemeeter Out B2**, celle que RADIO CREEP utilise comme micro. Le routage audio ne change pas : le bot devient simplement un auditeur de B2, en capture partagée, au débit fixé par `STREAM_BITRATE` dans `.env` (256 kbps par défaut ; 128 sur le PC de la radio depuis le 5/11/2026, comme le salon, pour les auditeurs qui ont une petite connexion). Le son arrive environ une demi-seconde après Apple Music : cette réserve évite les trous quand le PC se fige un instant. Si le PC se fige plus longtemps, on entend un blanc, puis la musique reprend en mesure, sans accélérer. Il se reconnecte tout seul après une coupure ou un redémarrage du PC, sans clic. Le salon choisi est mémorisé.
 
 **Essayer sans couper la radio :**
 1. `/diffusion démarrer salon:` un salon vocal vide (ex. 🦖-trex), puis rejoins-le et écoute. RADIO CREEP continue de diffuser dans `-radio` pendant ce temps.

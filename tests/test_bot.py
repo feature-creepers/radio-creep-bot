@@ -265,7 +265,10 @@ class Sound(unittest.IsolatedAsyncioTestCase):
         """Une source dont la carte son est fausse : le test appelle _callback lui-même."""
         self.sd = mock.Mock()
         with mock.patch.dict(sys.modules, sounddevice=self.sd):
-            return voice.LineIn(0)
+            src = voice.LineIn(0)
+        # Sans ça, le ramasse-miettes la ferme n'importe quand, et peut bloquer le thread audio.
+        self.addCleanup(src.cleanup)
+        return src
 
     async def encoder_options(self) -> dict:
         """Les réglages d'encodage que la diffusion donne vraiment à discord.py."""
@@ -316,6 +319,55 @@ class Sound(unittest.IsolatedAsyncioTestCase):
             heard.append(src.read())
         self.assertEqual((src.underruns, src.dropped, src.corrections), (0, 0, 0))
         self.assertEqual(b"".join(heard), tone(960 * 100))
+
+    def test_a_frozen_sender_never_catches_up(self):
+        """L'envoi se fige : pas de rafale ensuite (elle accélérait la musique), une simple pause.
+
+        Le vrai lecteur de discord.py tourne sur une horloge fausse."""
+        for freeze in (0.17, 0.964, 23.156):
+            clock, sent = [100.0], []
+            src = self.line_in()
+            vc = mock.Mock(spec=discord.VoiceClient, timestamp=2**32 - 9600, client=None)
+            vc.is_connected.return_value = True
+
+            def send(data, *, encode, clock=clock, sent=sent, vc=vc, src=src):
+                if len(sent) == 200:
+                    return  # les 5 trames de silence que discord.py envoie en s'arrêtant
+                sent.append((clock[0], vc.timestamp))
+                vc.timestamp = (vc.timestamp + 960) % 2**32
+                src._callback(tone(960), 960, None, None)
+                if len(sent) == 50:
+                    clock[0] += freeze
+                    for _ in range(min(round(freeze / 0.02), 25)):  # ce que Windows a gardé
+                        src._callback(tone(960), 960, None, None)
+                if len(sent) == 200:
+                    vc._player._end.set()
+
+            vc.send_audio_packet.side_effect = send
+            player = vc._player = discord.player.AudioPlayer(src, vc)
+            src.client = vc
+            fake = SimpleNamespace(
+                perf_counter=lambda clock=clock: clock[0],
+                sleep=lambda d, clock=clock: clock.__setitem__(0, clock[0] + d),
+            )
+            with (
+                mock.patch.object(discord.player, "time", fake),
+                mock.patch.object(voice.time, "perf_counter", fake.perf_counter),
+                mock.patch.object(player, "_speak"),
+                mock.patch.object(voice.log, "warning"),
+            ):
+                player.run()  # comme en vrai : la source est fermée à la fin
+            self.assertIsNone(src.client)
+            self.assertEqual(len(sent), 200)
+            steps = [(b[0] - a[0], (b[1] - a[1]) % 2**32 / voice.RATE) for a, b in zip(sent, sent[1:])]
+            short = [round(dt * 1000) for dt, _ in steps if dt < 0.019]
+            self.assertLessEqual(len(short), 1, f"gel de {freeze} s : rafale {short}")
+            # l'horodatage suit l'heure réelle à moins de deux paquets près, gel compris
+            self.assertAlmostEqual(sum(dt for dt, _ in steps), sum(ts for _, ts in steps), delta=voice.LATE_MAX)
+            self.assertEqual((src.dropped, src.underruns), (0, 0))
+            # la réserve revient aussitôt à sa cible, sans longue compensation derrière
+            self.assertAlmostEqual(len(src._buf) / voice.FRAME_BYTES, voice.TARGET_FRAMES, delta=2)
+            self.assertEqual(src.corrections, 0)
 
     def test_clock_drift_does_not_click(self):
         """Un échantillon de plus ou de moins : la trame suit le signal étiré, sans saut."""

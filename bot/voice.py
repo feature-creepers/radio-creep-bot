@@ -36,12 +36,13 @@ TARGET_FRAMES = 25  # 500 ms visés
 # Par défaut il fait 40 ms : au-delà, le son était perdu (mesuré : 361 ms perdues pour un gel
 # de 150 ms puis un de 300 ms ; aucune perte avec 500 ms).
 CAPTURE_BUFFER = 0.5
-# 2 s : si l'envoi se fige un instant, discord.py rattrape ensuite d'un coup ; on garde donc
-# tout ce qui a été capté pendant le gel (le rattrapage ramène pile à la cible). Au-delà,
-# retour brutal à la cible (cas exceptionnel).
+# 2 s : garde-fou. Au-delà, retour brutal à la cible (cas exceptionnel).
 MAX_FRAMES = 100
 STALL_WARN = 0.150  # un trou plus long dans la capture ou l'envoi est noté dans le log
 DRIFT_MARGIN = 2 * FRAME_BYTES  # écart toléré avant de compenser la dérive d'horloge
+# Retard d'envoi (s) au-delà duquel on saute les paquets manqués au lieu de les rattraper d'un coup
+# (voir LineIn._skip_late). En dessous, le tampon de l'auditeur absorbe le rattrapage.
+LATE_MAX = 0.040
 STATS_EVERY = 4  # bilan dans les logs tous les 4 passages du superviseur (~1 min)
 SUPERVISE_EVERY = 15.0
 # Réglages Opus de la diffusion. expected_packet_loss doit rester sous 9 % : au-delà (15 % par
@@ -139,6 +140,7 @@ class LineIn(discord.AudioSource):
     def __init__(self, device: int):
         import sounddevice as sd
 
+        self.client: discord.VoiceClient | None = None  # posé avant la lecture (voir _skip_late)
         self._buf = bytearray()
         self._lock = threading.Lock()
         self._filling = True
@@ -146,6 +148,9 @@ class LineIn(discord.AudioSource):
         self.underruns = 0
         self.dropped = 0  # débordements (retour brutal à la cible)
         self.corrections = 0
+        self.skipped = 0  # paquets sautés après un gel de l'envoi
+        self._debt = 0  # son (octets) encore à sauter pour rester dans le direct
+        self._debt_until = 0.0
         self._win_min = 1 << 30
         self._win_max = 0
         self._last_cb = self._last_read = 0.0
@@ -190,7 +195,10 @@ class LineIn(discord.AudioSource):
             if gap > STALL_WARN:
                 log.warning("diffusion : l'envoi à Discord s'est figé %.0f ms", gap * 1000)
         self._last_read = now
+        self._skip_late(now)
         with self._lock:
+            if self._debt:
+                self._drop_missed(now)
             depth = len(self._buf)
             if not self._filling:
                 self._win_min = min(self._win_min, depth)
@@ -220,6 +228,41 @@ class LineIn(discord.AudioSource):
                 self.corrections += 1
         return out if size == FRAME_BYTES else squeeze(out)
 
+    def _skip_late(self, now: float) -> None:
+        """Après un gel de l'envoi, reprend à la cadence normale au lieu de tout rattraper.
+
+        discord.py envoie d'un coup tous les paquets en retard. Chez l'auditeur, ils s'empilent, et
+        Discord joue plus vite pour revenir au direct : la musique accélère puis ralentit (mesuré avec
+        le récepteur de Chromium : jusqu'à +55 % pendant 3,6 s après un gel de 964 ms). On avance donc
+        l'horloge du lecteur et l'horodatage des paquets du temps perdu, comme après un silence, et
+        on saute le son correspondant : l'auditeur entend un blanc, puis la musique en mesure.
+
+        Appelé par read(), donc dans le thread du lecteur, juste avant l'envoi du paquet."""
+        vc = self.client
+        player = vc._player if vc is not None else None  # discord.py 2.7 : non exposé publiquement
+        if player is None or player.source is not self:
+            return
+        late = now - (player._start + player.DELAY * (player.loops + 1))
+        if late < LATE_MAX:
+            return
+        n = int(late / player.DELAY)
+        player.loops += n
+        vc.timestamp = (vc.timestamp + n * discord.opus.Encoder.SAMPLES_PER_FRAME) % (1 << 32)
+        self.skipped += n
+        self._debt, self._debt_until = n * FRAME_BYTES, now + 0.5
+
+    def _drop_missed(self, now: float) -> None:
+        """Saute le son capté pendant un gel de l'envoi, sans descendre sous la réserve visée.
+
+        Étalé sur une demi-seconde au plus : Windows rend le son du gel avec un peu de retard."""
+        cut = min(self._debt, len(self._buf) - TARGET_FRAMES * FRAME_BYTES)
+        if cut > 0:
+            cut -= cut % SAMPLE_BYTES
+            del self._buf[:cut]
+            self._debt -= cut
+        if now > self._debt_until:
+            self._debt = 0
+
     def window_stats(self) -> str:
         """Bilan depuis le dernier appel (réserve en ms), puis remise à zéro de la fenêtre."""
         with self._lock:
@@ -228,6 +271,7 @@ class LineIn(discord.AudioSource):
             text = (
                 f"réserve {ms(self._avg):.0f} ms (min {lo:.0f}, max {ms(self._win_max):.0f}) · "
                 f"manques {self.underruns} · débordements {self.dropped} · corrections {self.corrections} · "
+                f"sautés {self.skipped} · "
                 f"plus long trou capture {self._gap_cb * 1000:.0f} ms, envoi {self._gap_read * 1000:.0f} ms"
             )
             self._win_min, self._win_max = 1 << 30, 0
@@ -243,6 +287,7 @@ class LineIn(discord.AudioSource):
 
     def cleanup(self) -> None:
         # appelé depuis le thread du lecteur discord.py : on ferme dans le thread audio
+        self.client = None  # sinon source et connexion se retiennent l'une l'autre en mémoire
         if getattr(self, "_closed", False) or not hasattr(self, "_stream"):
             return
         self._closed = True
@@ -377,6 +422,7 @@ class VoiceStreamer:
             if not vc.is_playing():
                 device, self.device_label = await in_audio_thread(find_device, self.device_name)
                 self.source = await in_audio_thread(LineIn, device)
+                self.source.client = vc
                 vc.play(self.source, bitrate=self.bitrate, after=self._after, **ENCODER)
                 log.info("diffusion : %s → %s (%d kbps)", self.device_label, ch.name, self.bitrate)
             self.last_error = ""
